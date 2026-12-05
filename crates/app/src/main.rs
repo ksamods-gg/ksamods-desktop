@@ -4,11 +4,11 @@ use std::path::PathBuf;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
-use gpui_kit::component::badge::Badge;
+use gpui_kit::component::tag::Tag;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::sidebar::{Sidebar, SidebarMenu, SidebarMenuItem};
-use gpui_kit::component::{TitleBar, WindowExt};
+use gpui_kit::component::{Sizable, TitleBar, WindowExt};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ksamods_ops::ksamods_store::logging::Crash;
@@ -146,7 +146,7 @@ impl Shell {
                 .icon(page.icon())
                 .active(self.page == page)
                 .when(page == Page::Tasks && running > 0, |item| {
-                    item.suffix(move |_, _| Badge::new().count(running))
+                    item.suffix(move |_, _| Tag::info().small().child(running.to_string()))
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.page = page;
