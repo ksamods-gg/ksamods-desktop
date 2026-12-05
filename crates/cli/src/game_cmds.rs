@@ -92,6 +92,7 @@ pub enum Key {
     Game,
     Library,
     Channel,
+    BackupsKeep,
 }
 
 pub fn settings_show(json: bool) -> Result<(), Reported> {
@@ -119,6 +120,7 @@ pub fn settings_show(json: bool) -> Result<(), Reported> {
         settings.active_instance.as_deref().unwrap_or(&unset)
     );
     println!("  channel   {}", settings.channel);
+    println!("  backups   {}", settings.backups_keep());
     Ok(())
 }
 
@@ -154,6 +156,15 @@ pub fn settings_set(key: Key, value: &str) -> Result<(), Reported> {
             println!("{}", t!("settings.channel_set", channel = channel));
             settings.channel = channel;
         }
+        Key::BackupsKeep => {
+            let count = value
+                .parse::<usize>()
+                .ok()
+                .filter(|n| *n >= 1)
+                .ok_or_else(|| fail(t!("settings.bad_backups_keep", value = value)))?;
+            println!("{}", t!("settings.backups_keep_set", count = count));
+            settings.backups_keep = Some(count);
+        }
     }
     setup::save_settings(&settings, &path)
 }
@@ -167,6 +178,7 @@ pub fn settings_unset(key: Key) -> Result<(), Reported> {
             settings.active_instance = None;
         }
         Key::Channel => settings.channel = Channel::default(),
+        Key::BackupsKeep => settings.backups_keep = None,
     }
     setup::save_settings(&settings, &path)?;
     println!("{}", t!("settings.unset_done"));

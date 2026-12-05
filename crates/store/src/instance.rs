@@ -105,6 +105,11 @@ impl InstanceFile {
 
     pub fn load(path: &Path) -> Result<InstanceFile, Error> {
         let text = std::fs::read_to_string(path).map_err(Error::io(path))?;
+        Self::parse(&text, path)
+    }
+
+    /// `path` only names the file in errors.
+    pub fn parse(text: &str, path: &Path) -> Result<InstanceFile, Error> {
         let invalid = |e: toml::de::Error| Error::Invalid {
             path: path.to_path_buf(),
             message: e.to_string(),
@@ -116,7 +121,7 @@ impl InstanceFile {
         struct Header {
             format: u32,
         }
-        let header: Header = toml::from_str(&text).map_err(invalid)?;
+        let header: Header = toml::from_str(text).map_err(invalid)?;
         if header.format > FORMAT {
             return Err(Error::NewerFormat {
                 path: path.to_path_buf(),
@@ -124,7 +129,7 @@ impl InstanceFile {
                 supported: FORMAT,
             });
         }
-        toml::from_str(&text).map_err(invalid)
+        toml::from_str(text).map_err(invalid)
     }
 
     pub fn save(&self, path: &Path) -> Result<(), Error> {

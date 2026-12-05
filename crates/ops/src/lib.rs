@@ -37,6 +37,8 @@ pub enum Error {
     NoGame,
     #[error("the game's profile folder doesn't exist")]
     NoProfile,
+    #[error("no backup {0}")]
+    NoBackup(String),
     /// Some downloads or unpacks failed; nothing was installed.
     #[error("{} download(s) failed", .0.len())]
     Fetch(Vec<FetchError>),
@@ -110,6 +112,10 @@ pub enum Event {
     BreakOutFailed {
         id: String,
         error: String,
+    },
+    /// A backup was made before a risky change (M8).
+    BackedUp {
+        name: String,
     },
 }
 

@@ -120,6 +120,16 @@ pub fn start(
     let choice = loader::choose(index, &enabled, pinned, settings.channel, revision)
         .map_err(Error::Loader)?;
     let (loader_dir, provides) = install_loader(index, &choice, &game, on)?;
+    // A different loader may rewrite saves; the first pin changes nothing.
+    if choice.changed && inst.file.loader.is_some() {
+        let made = ksamods_store::backup::create(
+            &library.backups_dir(&inst.name),
+            &inst.dir,
+            "loader",
+            settings.backups_keep(),
+        )?;
+        on(Event::BackedUp { name: made.name });
+    }
     if choice.changed {
         on(Event::LoaderPinned {
             id: choice.id.clone(),

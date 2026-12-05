@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Error;
 use crate::fsutil::write_atomic;
-use crate::instance::Instance;
+use crate::instance::{Instance, InstanceFile};
 
 const FORMAT: u32 = 1;
 
@@ -39,10 +39,13 @@ fn is_true(b: &bool) -> bool {
 
 impl ModList {
     pub fn of(instance: &Instance) -> ModList {
+        Self::of_file(&instance.file)
+    }
+
+    pub fn of_file(file: &InstanceFile) -> ModList {
         ModList {
             format: FORMAT,
-            mods: instance
-                .file
+            mods: file
                 .mods
                 .iter()
                 .map(|(id, m)| ListedMod {

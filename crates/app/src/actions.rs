@@ -7,6 +7,7 @@ use ksamods_ops::ksamods_core::model::{Index, PackVersion};
 use ksamods_ops::ksamods_core::names;
 use ksamods_ops::ksamods_core::resolve::{Choices, Plan};
 use ksamods_ops::ksamods_index::{MAX_AGE, Policy};
+use ksamods_ops::ksamods_store::backup::Backup;
 use ksamods_ops::ksamods_store::mod_list::ModList;
 use ksamods_ops::mods::{self, Flag, Target};
 use ksamods_ops::{OnEvent, env, instances, launch, packs, text};
@@ -297,6 +298,88 @@ pub fn adopt(tasks: &Entity<Tasks>, instance: String, cx: &mut App) {
                     say(line.to_string(), false);
                 }
                 Ok(t!("adopt.done", count = adopted).to_string())
+            },
+            cx,
+        )
+    });
+}
+
+/// The instance's backups, newest first.
+pub fn backups(instance: &str) -> Result<Vec<Backup>, String> {
+    mods::target(Some(instance), false, &|_| {})
+        .and_then(|t| t.backups())
+        .map_err(err)
+}
+
+pub fn backup_now(tasks: &Entity<Tasks>, instance: String, cx: &mut App) {
+    let title = t!("tasks.backup", name = instance).to_string();
+    let key = mods_key(&instance);
+    tasks.update(cx, |tasks, cx| {
+        tasks.run(
+            title,
+            key,
+            false,
+            move |say| {
+                let on = events(say);
+                let target = mods::target(Some(&instance), true, &on).map_err(err)?;
+                let made = target.backup("manual", &|_| {}).map_err(err)?;
+                Ok(t!("backup.made", name = made.name).to_string())
+            },
+            cx,
+        )
+    });
+}
+
+/// What restoring the backup `name` installs.
+pub fn plan_restore(instance: &str, name: &str) -> Result<(Plan, Index), String> {
+    let target = mods::target(Some(instance), false, &|_| {}).map_err(err)?;
+    let index = index(&|_| {})?;
+    let (_, _, plan) = target.plan_restore(&index, name).map_err(err)?;
+    Ok((plan, index))
+}
+
+pub fn restore(tasks: &Entity<Tasks>, instance: String, name: String, cx: &mut App) {
+    let title = t!("tasks.restore", name = instance).to_string();
+    let key = mods_key(&instance);
+    tasks.update(cx, |tasks, cx| {
+        tasks.run(
+            title,
+            key,
+            true,
+            move |say| {
+                let on = events(say);
+                let mut target = mods::target(Some(&instance), true, &on).map_err(err)?;
+                let index = index(&on)?;
+                let (from, list, plan) = target.plan_restore(&index, &name).map_err(err)?;
+                if !plan.can_run() {
+                    let blockers: Vec<String> = plan.blockers.iter().map(text::blocker).collect();
+                    return Err(blockers.join("\n"));
+                }
+                for step in &plan.steps {
+                    say(text::step(step), false);
+                }
+                target
+                    .restore(&index, &from, &list, &plan, &on)
+                    .map_err(err)?;
+                Ok(t!("backup.restored", name = from.name, instance = instance).to_string())
+            },
+            cx,
+        )
+    });
+}
+
+pub fn delete_backup(tasks: &Entity<Tasks>, instance: String, name: String, cx: &mut App) {
+    let title = t!("tasks.delete_backup", name = name).to_string();
+    let key = mods_key(&instance);
+    tasks.update(cx, |tasks, cx| {
+        tasks.run(
+            title,
+            key,
+            false,
+            move |_| {
+                let target = mods::target(Some(&instance), true, &|_| {}).map_err(err)?;
+                let gone = target.delete_backup(&name).map_err(err)?;
+                Ok(t!("backup.deleted", name = gone.name).to_string())
             },
             cx,
         )

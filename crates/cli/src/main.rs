@@ -4,6 +4,7 @@ use clap::{Parser, Subcommand};
 use ksamods_core::channel::Channel;
 use rust_i18n::t;
 
+mod backup_cmds;
 mod game_cmds;
 mod index_cmds;
 mod instance_cmds;
@@ -65,6 +66,11 @@ enum Command {
     Instance {
         #[command(subcommand)]
         action: InstanceAction,
+    },
+    #[command(about = t!("cli.backup").to_string())]
+    Backup {
+        #[command(subcommand)]
+        action: BackupAction,
     },
     #[command(about = t!("cli.install").to_string())]
     Install {
@@ -190,6 +196,8 @@ enum SetKey {
     Library { dir: String },
     #[command(about = t!("cli.set_channel").to_string())]
     Channel { channel: String },
+    #[command(about = t!("cli.set_backups_keep").to_string())]
+    BackupsKeep { count: String },
 }
 
 #[derive(Clone, clap::ValueEnum)]
@@ -197,6 +205,35 @@ enum UnsetKey {
     Game,
     Library,
     Channel,
+    BackupsKeep,
+}
+
+#[derive(Subcommand)]
+enum BackupAction {
+    #[command(about = t!("cli.backup_list").to_string())]
+    List {
+        #[command(flatten)]
+        target: Target,
+    },
+    #[command(about = t!("cli.backup_create").to_string())]
+    Create {
+        #[command(flatten)]
+        target: Target,
+    },
+    #[command(about = t!("cli.backup_restore").to_string())]
+    Restore {
+        name: String,
+        #[command(flatten)]
+        target: Target,
+        #[arg(long, help = t!("cli.dry_run").to_string())]
+        dry_run: bool,
+    },
+    #[command(about = t!("cli.backup_delete").to_string())]
+    Delete {
+        name: String,
+        #[command(flatten)]
+        target: Target,
+    },
 }
 
 #[derive(Subcommand)]
@@ -281,14 +318,30 @@ fn main() -> ExitCode {
                     SetKey::Channel { channel } => {
                         game_cmds::settings_set(game_cmds::Key::Channel, &channel)
                     }
+                    SetKey::BackupsKeep { count } => {
+                        game_cmds::settings_set(game_cmds::Key::BackupsKeep, &count)
+                    }
                 },
                 SettingsAction::Unset { key } => game_cmds::settings_unset(match key {
                     UnsetKey::Game => game_cmds::Key::Game,
                     UnsetKey::Library => game_cmds::Key::Library,
                     UnsetKey::Channel => game_cmds::Key::Channel,
+                    UnsetKey::BackupsKeep => game_cmds::Key::BackupsKeep,
                 }),
             }
         }
+        Command::Backup { action } => match action {
+            BackupAction::List { target } => backup_cmds::list(target.instance.as_deref()),
+            BackupAction::Create { target } => backup_cmds::create(target.instance.as_deref()),
+            BackupAction::Restore {
+                name,
+                target,
+                dry_run,
+            } => backup_cmds::restore(&name, target.instance.as_deref(), dry_run, cli.offline),
+            BackupAction::Delete { name, target } => {
+                backup_cmds::delete(&name, target.instance.as_deref())
+            }
+        },
         Command::Instance { action } => match action {
             InstanceAction::Create { name } => instance_cmds::create(&name),
             InstanceAction::ImportProfile { name } => instance_cmds::import_profile(&name),

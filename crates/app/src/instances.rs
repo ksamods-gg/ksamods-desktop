@@ -19,11 +19,13 @@ use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{
     ActiveTheme, Disableable, Selectable, Sizable, WindowExt, h_flex, v_flex,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ksamods_ops::adopt;
 use ksamods_ops::instances::{self, Listed};
 use ksamods_ops::ksamods_core::resolve::{Note, Plan, Step};
 use ksamods_ops::ksamods_game::logs;
+use ksamods_ops::ksamods_store::backup::Backup;
 use ksamods_ops::ksamods_store::instance::Instance;
 use ksamods_ops::ksamods_store::mod_list::ModList;
 use ksamods_ops::mods::Flag;
@@ -40,6 +42,7 @@ const LOG_LINES: usize = 400;
 enum Tab_ {
     Mods,
     Log,
+    Backups,
 }
 
 /// The loader's console output and the newest game log, as text.
@@ -126,6 +129,8 @@ pub struct Instances {
     selected: Option<String>,
     tab: Tab_,
     logs: Option<Logs>,
+    /// The selected instance's backups, when the Backups tab loaded them.
+    backups: Option<(String, Vec<Backup>)>,
     new_name: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
 }
@@ -154,6 +159,7 @@ impl Instances {
             selected: None,
             tab: Tab_::Mods,
             logs: None,
+            backups: None,
             new_name,
             _subscriptions: subscriptions,
         };
@@ -196,9 +202,7 @@ impl Instances {
                         this.error = Some(ksamods_ops::text::error(&e));
                     }
                 }
-                if this.tab == Tab_::Log {
-                    this.load_logs(cx);
-                }
+                this.load_tab(cx);
                 this.check_updates(cx);
                 cx.notify();
             });
@@ -363,6 +367,173 @@ impl Instances {
             .find(|i| i.name == *name)
     }
 
+    /// Loads what the open tab shows, if it reads files.
+    fn load_tab(&mut self, cx: &mut Context<Self>) {
+        match self.tab {
+            Tab_::Mods => {}
+            Tab_::Log => self.load_logs(cx),
+            Tab_::Backups => self.load_backups(cx),
+        }
+    }
+
+    fn load_backups(&mut self, cx: &mut Context<Self>) {
+        let Some(instance) = self.selected.clone() else {
+            return;
+        };
+        let task = cx.background_spawn({
+            let instance = instance.clone();
+            async move { actions::backups(&instance) }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(list) => this.backups = Some((instance, list)),
+                    Err(error) => {
+                        tracing::warn!(%error, "couldn't list backups");
+                        this.backups = Some((instance, Vec::new()));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Previews restoring `name`; it runs when the user confirms.
+    fn preview_restore(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(instance) = self.selected.clone() else {
+            return;
+        };
+        let words = preview::Words {
+            title: t!("instances.restore_title", name = instance).to_string(),
+            ok: t!("instances.restore_ok").to_string(),
+            // Saves and vehicles come back even when no mod changes.
+            nothing: None,
+        };
+        let tasks = self.tasks.clone();
+        let plan = {
+            let (instance, name) = (instance.clone(), name.clone());
+            move || actions::plan_restore(&instance, &name)
+        };
+        preview::show(window, cx, words, plan, move |cx| {
+            actions::restore(&tasks, instance.clone(), name.clone(), cx)
+        });
+    }
+
+    fn render_backups(
+        &mut self,
+        instance: &str,
+        changing: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let backups = self
+            .backups
+            .as_ref()
+            .filter(|(i, _)| i == instance)
+            .map(|(_, b)| b.clone());
+        let toolbar = h_flex().pb_2().gap_2().child({
+            let instance = instance.to_string();
+            Button::new("backup-now")
+                .icon(IconName::Plus)
+                .label(t!("instances.backup_now").to_string())
+                .outline()
+                .small()
+                .disabled(changing)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    actions::backup_now(&this.tasks, instance.clone(), cx)
+                }))
+        });
+        let Some(backups) = backups else {
+            return v_flex().child(toolbar).into_any_element();
+        };
+        if backups.is_empty() {
+            return v_flex()
+                .child(toolbar)
+                .child(
+                    Empty::new().header(
+                        EmptyHeader::new()
+                            .title(EmptyTitle::new().child(t!("instances.no_backups").to_string()))
+                            .description(
+                                EmptyDescription::new()
+                                    .child(t!("instances.no_backups_hint").to_string()),
+                            ),
+                    ),
+                )
+                .into_any_element();
+        }
+        let rows =
+            backups.into_iter().enumerate().map(|(i, b)| {
+                let reason = match b.reason.as_str() {
+                    "update" => t!("backup.reason_update"),
+                    "pack-update" => t!("backup.reason_pack_update"),
+                    "remove" => t!("backup.reason_remove"),
+                    "loader" => t!("backup.reason_loader"),
+                    "restore" => t!("backup.reason_restore"),
+                    "manual" => t!("backup.reason_manual"),
+                    other => other.to_string().into(),
+                };
+                let (restore_name, delete_name) = (b.name.clone(), b.name.clone());
+                let instance = instance.to_string();
+                h_flex()
+                    .py_2()
+                    .gap_3()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(reason.to_string()),
+                            )
+                            .child(div().text_xs().text_color(theme.muted_foreground).child(
+                                format!(
+                                    "{} · {}",
+                                    ago_text(b.created_at),
+                                    ksamods_ops::size_text(b.size)
+                                ),
+                            )),
+                    )
+                    .child(
+                        Button::new(("restore", i))
+                            .icon(IconName::Undo2)
+                            .label(t!("instances.restore").to_string())
+                            .outline()
+                            .small()
+                            .disabled(changing)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.preview_restore(restore_name.clone(), window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new(("delete-backup", i))
+                            .icon(IconName::Delete)
+                            .ghost()
+                            .small()
+                            .disabled(changing)
+                            .tooltip(t!("instances.delete_backup").to_string())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                actions::delete_backup(
+                                    &this.tasks,
+                                    instance.clone(),
+                                    delete_name.clone(),
+                                    cx,
+                                )
+                            })),
+                    )
+            });
+        v_flex()
+            .id("backups")
+            .size_full()
+            .child(toolbar)
+            .children(rows)
+            .overflow_y_scrollbar()
+            .into_any_element()
+    }
+
     fn load_logs(&mut self, cx: &mut Context<Self>) {
         let Some(dir) = self.selected().map(|i| i.dir.clone()) else {
             return;
@@ -381,9 +552,8 @@ impl Instances {
     fn select(&mut self, name: String, cx: &mut Context<Self>) {
         self.selected = Some(name);
         self.logs = None;
-        if self.tab == Tab_::Log {
-            self.load_logs(cx);
-        }
+        self.backups = None;
+        self.load_tab(cx);
         self.check_updates(cx);
         cx.notify();
     }
@@ -602,20 +772,25 @@ impl Instances {
             .selected_index(match self.tab {
                 Tab_::Mods => 0,
                 Tab_::Log => 1,
+                Tab_::Backups => 2,
             })
             .child(Tab::new().label(t!("instances.tab_mods").to_string()))
             .child(Tab::new().label(t!("instances.tab_log").to_string()))
+            .child(Tab::new().label(t!("instances.tab_backups").to_string()))
             .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                this.tab = if *ix == 0 { Tab_::Mods } else { Tab_::Log };
-                if this.tab == Tab_::Log {
-                    this.load_logs(cx);
-                }
+                this.tab = match ix {
+                    0 => Tab_::Mods,
+                    1 => Tab_::Log,
+                    _ => Tab_::Backups,
+                };
+                this.load_tab(cx);
                 cx.notify();
             }));
 
         let body = match self.tab {
             Tab_::Mods => self.render_mods(&inst, changing, cx),
             Tab_::Log => self.render_logs(cx),
+            Tab_::Backups => self.render_backups(&name, changing, cx),
         };
 
         v_flex()
@@ -861,16 +1036,17 @@ impl Instances {
                         })),
                 )
                 .child(
-                    div()
+                    v_flex()
                         .p_2()
                         .rounded_md()
                         .bg(theme.muted)
-                        .font_family("monospace")
+                        .font_family(theme.mono_font_family.clone())
                         .text_xs()
-                        .whitespace_normal()
-                        .child(match log {
-                            Some((_, text)) if !text.trim().is_empty() => text.clone(),
-                            _ => t!("instances.log_empty").to_string(),
+                        .map(|this| match log {
+                            Some((_, text)) if !text.trim().is_empty() => {
+                                this.children(log_lines(text, &theme))
+                            }
+                            _ => this.child(t!("instances.log_empty").to_string()),
                         }),
                 )
         };
@@ -919,6 +1095,113 @@ impl Render for Instances {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Level {
+    Error,
+    Warn,
+    Info,
+    Debug,
+    /// No level given.
+    Plain,
+}
+
+/// A log line as (time, level, message). Understands the game's
+/// `21:24:15  WARN text` (also with milliseconds) and loaders'
+/// `StarMap info: 'text'`. An indented line (a stack trace) continues the
+/// line before, so it has no level; anything else is info.
+fn parse_line(line: &str) -> (Option<&str>, Option<Level>, &str) {
+    if line.starts_with([' ', '\t']) {
+        return (None, None, line);
+    }
+    let is_time = |t: &str| {
+        let b = t.as_bytes();
+        b.len() >= 8
+            && b[2] == b':'
+            && b[5] == b':'
+            && b[..8]
+                .iter()
+                .enumerate()
+                .all(|(i, c)| i % 3 == 2 || c.is_ascii_digit())
+    };
+    let (time, rest) = match line.split_once(' ') {
+        // Seconds are enough to read a session by.
+        Some((t, rest)) if is_time(t) => (Some(&t[..8]), rest.trim_start()),
+        _ => (None, line),
+    };
+    let level_of = |word: &str| match word.trim_end_matches(':').to_ascii_lowercase().as_str() {
+        "error" | "fatal" | "critical" | "fail" => Some(Level::Error),
+        "warn" | "warning" => Some(Level::Warn),
+        "info" => Some(Level::Info),
+        "debug" | "trace" | "verbose" => Some(Level::Debug),
+        _ => None,
+    };
+    // The level is the first word, or the second after a source name.
+    let mut words = rest.splitn(3, ' ');
+    let (first, second) = (words.next().unwrap_or(""), words.next());
+    if let Some(level) = level_of(first) {
+        return (time, Some(level), rest[first.len()..].trim_start());
+    }
+    if let Some(second) = second.filter(|w| w.ends_with(':'))
+        && let Some(level) = level_of(second)
+    {
+        return (time, Some(level), rest);
+    }
+    (time, Some(Level::Plain), rest)
+}
+
+/// The log's lines, each coloured by its level; a continuation line keeps
+/// the colour of the line it continues.
+fn log_lines(text: &str, theme: &gpui_kit::component::Theme) -> Vec<AnyElement> {
+    let mut last = Level::Plain;
+    text.lines()
+        .map(|line| {
+            let (time, level, message) = parse_line(line);
+            let tag = level.map(|l| match l {
+                Level::Error => ("ERROR", theme.danger),
+                Level::Warn => ("WARN", theme.warning),
+                Level::Info => ("INFO", theme.info),
+                Level::Debug => ("DEBUG", theme.muted_foreground),
+                Level::Plain => ("", theme.muted_foreground),
+            });
+            let level = level.unwrap_or(last);
+            last = level;
+            let color = match level {
+                Level::Error => theme.danger,
+                Level::Warn => theme.warning,
+                Level::Debug => theme.muted_foreground,
+                Level::Info | Level::Plain => theme.foreground,
+            };
+            h_flex()
+                .items_start()
+                .gap_2()
+                .py(px(1.))
+                .child(
+                    div()
+                        .w(px(56.))
+                        .flex_none()
+                        .text_color(theme.muted_foreground)
+                        .child(time.unwrap_or("").to_string()),
+                )
+                .child(
+                    div()
+                        .w(px(40.))
+                        .flex_none()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .children(tag.map(|(t, c)| div().text_color(c).child(t))),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_color(color)
+                        .child(message.to_string()),
+                )
+                .into_any_element()
+        })
+        .collect()
+}
+
 /// "3 h 12 min", "12 min".
 fn duration_text(secs: u64) -> String {
     let minutes = secs / 60;
@@ -939,5 +1222,31 @@ fn ago_text(at: u64) -> String {
         0 => t!("instances.today").to_string(),
         1 => t!("instances.yesterday").to_string(),
         days => t!("instances.days_ago", days = days).to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Level, parse_line};
+
+    #[test]
+    fn reads_game_and_loader_lines() {
+        use Level::*;
+        assert_eq!(
+            parse_line("21:24:15  WARN settings file not found"),
+            (Some("21:24:15"), Some(Warn), "settings file not found")
+        );
+        assert_eq!(
+            parse_line("16:51:25.129 ERROR could not patch"),
+            (Some("16:51:25"), Some(Error), "could not patch")
+        );
+        assert_eq!(
+            parse_line("StarMap info: 'Loaded mod: X'"),
+            (None, Some(Info), "StarMap info: 'Loaded mod: X'")
+        );
+        assert_eq!(parse_line("StarMap error: boom").1, Some(Error));
+        assert_eq!(parse_line("   at System.Foo()").1, None);
+        assert_eq!(parse_line("2026-12-04 16:51:22 began").1, Some(Plain));
+        assert_eq!(parse_line(""), (None, Some(Plain), ""));
     }
 }

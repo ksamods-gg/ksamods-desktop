@@ -99,6 +99,7 @@ pub fn error(error: &Error) -> String {
         Error::NotInstalled(id) => t!("plan.b_not_installed", id = id).to_string(),
         Error::NoGame => t!("launch.no_game").to_string(),
         Error::NoProfile => t!("instance.no_profile").to_string(),
+        Error::NoBackup(name) => t!("backup.none_named", name = name).to_string(),
         Error::Fetch(failures) => {
             let mut lines: Vec<String> = failures
                 .iter()
@@ -158,6 +159,7 @@ pub fn event(event: &Event) -> Option<(String, bool)> {
         Event::Downloaded { .. } | Event::Started { .. } => return None,
         Event::IndexStale(reason) => (t!("index.stale", reason = reason), true),
         Event::NoGame => (t!("plan.no_game"), true),
+        Event::BackedUp { name } => (t!("backup.made", name = name), false),
         Event::LoaderPinned { id, version } => (
             t!("launch.loader_pinned", id = id, version = version),
             false,

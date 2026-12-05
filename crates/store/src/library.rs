@@ -69,6 +69,11 @@ impl Library {
         &self.root
     }
 
+    /// An instance's backups; see [`crate::backup`].
+    pub fn backups_dir(&self, instance: &str) -> PathBuf {
+        self.root.join("backups").join(instance)
+    }
+
     /// The shared mod store; see [`mod_store`].
     pub fn store_dir(&self) -> PathBuf {
         self.root.join("store")
@@ -383,6 +388,11 @@ impl Library {
         }
         let dir = self.instances_dir().join(to);
         fs::rename(&instance.dir, &dir).map_err(Error::io(&instance.dir))?;
+        // Backups follow the instance; there may be none yet.
+        let backups = self.backups_dir(&instance.name);
+        if backups.exists() {
+            fs::rename(&backups, self.backups_dir(to)).map_err(Error::io(&backups))?;
+        }
         Ok(Instance {
             name: to.to_string(),
             dir,

@@ -35,6 +35,15 @@ pub struct Settings {
     /// Discover shows cards instead of rows.
     #[serde(default)]
     pub discover_grid: bool,
+    /// Backups kept per instance (M8); unset means [`crate::backup::KEEP`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backups_keep: Option<usize>,
+}
+
+impl Settings {
+    pub fn backups_keep(&self) -> usize {
+        self.backups_keep.unwrap_or(crate::backup::KEEP)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

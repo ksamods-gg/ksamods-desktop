@@ -9,6 +9,7 @@ use ksamods_core::model::{Index, PackVersion, Release};
 use ksamods_core::names;
 use ksamods_core::resolve::{self, Choices, Context, Installed, Plan, Step, Want, Why};
 use ksamods_game::Game;
+use ksamods_store::backup::{self, Backup};
 use ksamods_store::instance::{Instance, ModEntry, PackRef};
 use ksamods_store::library::{Change, Library, LibraryLock};
 use ksamods_store::mod_list::ModList;
@@ -23,6 +24,7 @@ pub struct Target {
     pub instance: Instance,
     pub game: Option<Game>,
     pub channel: Channel,
+    backups_keep: usize,
     lock: Option<LibraryLock>,
 }
 
@@ -42,6 +44,7 @@ pub fn target(name: Option<&str>, lock: bool, on: OnEvent) -> Result<Target, Err
         instance,
         game,
         channel: settings.channel,
+        backups_keep: settings.backups_keep(),
         lock,
     })
 }
@@ -70,6 +73,76 @@ impl Target {
             .as_ref()
             .and_then(|g| g.version.as_ref())
             .map(|v| v.revision)
+    }
+
+    /// Zips the instance's saves, vehicles and lists (M8).
+    pub fn backup(&self, reason: &str, on: OnEvent) -> Result<Backup, Error> {
+        self.backup_keeping(reason, self.backups_keep, on)
+    }
+
+    fn backup_keeping(&self, reason: &str, keep: usize, on: OnEvent) -> Result<Backup, Error> {
+        let made = backup::create(
+            &self.library.backups_dir(&self.instance.name),
+            &self.instance.dir,
+            reason,
+            keep,
+        )?;
+        on(Event::BackedUp {
+            name: made.name.clone(),
+        });
+        Ok(made)
+    }
+
+    /// The instance's backups, newest first.
+    pub fn backups(&self) -> Result<Vec<Backup>, Error> {
+        Ok(backup::list(
+            &self.library.backups_dir(&self.instance.name),
+        )?)
+    }
+
+    /// The backup `name` and what restoring it installs: its mods at the
+    /// versions it had. Mods added since then stay.
+    pub fn plan_restore(
+        &self,
+        index: &Index,
+        name: &str,
+    ) -> Result<(Backup, ModList, Plan), Error> {
+        let found = backup::find(&self.library.backups_dir(&self.instance.name), name)?
+            .ok_or_else(|| Error::NoBackup(name.to_string()))?;
+        let list = ModList::of_file(&backup::instance_file(&found.path)?);
+        let plan = self.plan_import(index, &list);
+        Ok((found, list, plan))
+    }
+
+    /// Backs the instance up as it is now, puts the backup's saves and
+    /// vehicles back, then installs its mods with their flags.
+    pub fn restore(
+        &mut self,
+        index: &Index,
+        from: &Backup,
+        list: &ModList,
+        plan: &Plan,
+        on: OnEvent,
+    ) -> Result<(), Error> {
+        // One over the limit, so the backup being restored isn't the one
+        // that makes room.
+        self.backup_keeping("restore", self.backups_keep + 1, on)?;
+        backup::restore(&from.path, &self.instance.dir)?;
+        if !plan.steps.is_empty() {
+            self.run_as(index, plan, None, on)?;
+        }
+        self.apply_list_flags(list)
+    }
+
+    /// Deletes the backup `name`.
+    pub fn delete_backup(&self, name: &str) -> Result<Backup, Error> {
+        let found = backup::find(&self.library.backups_dir(&self.instance.name), name)?
+            .ok_or_else(|| Error::NoBackup(name.to_string()))?;
+        std::fs::remove_file(&found.path).map_err(|source| ksamods_store::Error::Io {
+            path: found.path.clone(),
+            source,
+        })?;
+        Ok(found)
     }
 
     /// Saves `instance.toml` and the game's manifest after flag changes.
@@ -154,7 +227,7 @@ impl Target {
         on: OnEvent,
     ) -> Result<(), Error> {
         self.instance.file.pack = Some(pack_ref(pack));
-        self.run(index, plan, on)
+        self.run_as(index, plan, Some("pack-update"), on)
     }
 
     /// Records the pack version without changing any mod.
@@ -191,7 +264,46 @@ impl Target {
     /// Runs a plan that [`Plan::can_run`]: downloads what the store lacks,
     /// then changes the instance in one step that rolls back on failure.
     pub fn run(&mut self, index: &Index, plan: &Plan, on: OnEvent) -> Result<(), Error> {
+        let replaces = plan.steps.iter().any(|s| {
+            matches!(
+                s,
+                Step::Install {
+                    replaces: Some(_),
+                    ..
+                }
+            )
+        });
+        self.run_as(
+            index,
+            plan,
+            Some(if replaces { "update" } else { "remove" }),
+            on,
+        )
+    }
+
+    /// [`Target::run`], backing the instance up first when the plan replaces
+    /// or removes a mod (PLAN.md M8); `reason` names the backup.
+    fn run_as(
+        &mut self,
+        index: &Index,
+        plan: &Plan,
+        reason: Option<&str>,
+        on: OnEvent,
+    ) -> Result<(), Error> {
         let fetched = fetch(&self.library, index, plan, on)?;
+        let risky = plan.steps.iter().any(|s| {
+            matches!(
+                s,
+                Step::Remove { .. }
+                    | Step::Install {
+                        replaces: Some(_),
+                        ..
+                    }
+            )
+        });
+        if let Some(reason) = reason.filter(|_| risky) {
+            self.backup(reason, on)?;
+        }
         let mut changes = Vec::new();
         for step in &plan.steps {
             match step {
