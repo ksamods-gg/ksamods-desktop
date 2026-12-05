@@ -2,6 +2,7 @@
 //! `manifest.toml` is rewritten by the game and can't hold this (see
 //! research/ksa-mod-loading.md).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -30,6 +31,31 @@ pub struct InstanceFile {
     /// Unix seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_played: Option<u64>,
+    /// Installed mods by listing id, which is also the folder name in `mods/`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub mods: BTreeMap<String, ModEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModEntry {
+    pub version: String,
+    /// Of the archive it came from; with the version, names its store entry.
+    pub sha256: String,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    /// Updates leave a pinned mod at its version.
+    #[serde(default)]
+    pub pinned: bool,
+    /// Installed because another mod needed it, not asked for by name.
+    #[serde(default)]
+    pub dependency: bool,
+    /// A private copy instead of a link into the store.
+    #[serde(default)]
+    pub copy: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -47,6 +73,7 @@ impl InstanceFile {
             launch_args: Vec::new(),
             playtime_secs: 0,
             last_played: None,
+            mods: BTreeMap::new(),
         }
     }
 
@@ -108,6 +135,17 @@ mod tests {
             id: "StarMap".into(),
             version: "0.5.4".into(),
         });
+        file.mods.insert(
+            "Oxidizer.StarMap".into(),
+            ModEntry {
+                version: "1.0.0".into(),
+                sha256: "ab".into(),
+                enabled: false,
+                pinned: true,
+                dependency: false,
+                copy: false,
+            },
+        );
         file.save(&path).unwrap();
         assert_eq!(InstanceFile::load(&path).unwrap(), file);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();

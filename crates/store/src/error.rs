@@ -31,6 +31,8 @@ pub enum Error {
     NoInstance(String),
     #[error("{library} is inside the game's own profile folder {profile}")]
     InsideSharedProfile { library: PathBuf, profile: PathBuf },
+    #[error("{path} is there already and ksamods didn't put it there")]
+    Unmanaged { path: PathBuf },
 }
 
 impl Error {

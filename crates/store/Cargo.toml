@@ -11,6 +11,7 @@ ksamods-core.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 toml.workspace = true
+zip.workspace = true
 directories.workspace = true
 tracing.workspace = true
 tracing-appender.workspace = true

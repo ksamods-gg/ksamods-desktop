@@ -1,6 +1,7 @@
 //! Fetch, cache and parse the index snapshot (RFC 0033's fetch contract).
 
 mod cache;
+pub mod download;
 mod parse;
 
 use std::path::PathBuf;
@@ -45,6 +46,14 @@ pub enum Error {
     UnsupportedSnapshot(u32),
     #[error("there's no cached index yet")]
     NoCache,
+    #[error(
+        "the file from {url} isn't the one the index lists (sha256 {actual}, expected {expected})"
+    )]
+    Checksum {
+        url: String,
+        expected: String,
+        actual: String,
+    },
 }
 
 /// When to go to the network before reading the cache.

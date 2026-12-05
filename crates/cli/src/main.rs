@@ -7,6 +7,7 @@ use rust_i18n::t;
 mod game_cmds;
 mod index_cmds;
 mod instance_cmds;
+mod mod_cmds;
 mod setup;
 
 rust_i18n::i18n!("../../locales", fallback = "en");
@@ -57,6 +58,59 @@ enum Command {
         #[command(subcommand)]
         action: InstanceAction,
     },
+    #[command(about = t!("cli.install").to_string())]
+    Install {
+        #[arg(required = true, value_name = "ID[@VERSION]", help = t!("cli.install_mods").to_string())]
+        mods: Vec<String>,
+        #[command(flatten)]
+        target: Target,
+        #[arg(long = "with", value_name = "ID", help = t!("cli.with").to_string())]
+        with: Vec<String>,
+        #[arg(long = "without", value_name = "ID", help = t!("cli.without").to_string())]
+        without: Vec<String>,
+        #[arg(long, help = t!("cli.remove_conflicting").to_string())]
+        remove_conflicting: bool,
+        #[arg(long, help = t!("cli.dry_run").to_string())]
+        dry_run: bool,
+    },
+    #[command(about = t!("cli.remove").to_string())]
+    Remove {
+        #[arg(required = true, value_name = "ID")]
+        mods: Vec<String>,
+        #[command(flatten)]
+        target: Target,
+        #[arg(long, help = t!("cli.dry_run").to_string())]
+        dry_run: bool,
+    },
+    #[command(about = t!("cli.enable").to_string())]
+    Enable(FlagArgs),
+    #[command(about = t!("cli.disable").to_string())]
+    Disable(FlagArgs),
+    #[command(about = t!("cli.pin").to_string())]
+    Pin(FlagArgs),
+    #[command(about = t!("cli.unpin").to_string())]
+    Unpin(FlagArgs),
+    #[command(about = t!("cli.mods").to_string())]
+    Mods {
+        #[command(flatten)]
+        target: Target,
+        #[arg(long, help = t!("cli.json").to_string())]
+        json: bool,
+    },
+}
+
+#[derive(clap::Args)]
+struct Target {
+    #[arg(long, short, value_name = "NAME", help = t!("cli.instance_opt").to_string())]
+    instance: Option<String>,
+}
+
+#[derive(clap::Args)]
+struct FlagArgs {
+    #[arg(required = true, value_name = "ID")]
+    mods: Vec<String>,
+    #[command(flatten)]
+    target: Target,
 }
 
 #[derive(Subcommand)]
@@ -158,11 +212,43 @@ fn main() -> ExitCode {
             InstanceAction::Delete { name, yes } => instance_cmds::delete(&name, yes),
             InstanceAction::Activate { name } => instance_cmds::activate(&name),
         },
+        Command::Install {
+            mods,
+            target,
+            with,
+            without,
+            remove_conflicting,
+            dry_run,
+        } => mod_cmds::install(
+            mod_cmds::InstallArgs {
+                wants: mods,
+                instance: target.instance,
+                with,
+                without,
+                remove_conflicting,
+                dry_run,
+            },
+            cli.offline,
+        ),
+        Command::Remove {
+            mods,
+            target,
+            dry_run,
+        } => mod_cmds::remove(&mods, target.instance.as_deref(), dry_run, cli.offline),
+        Command::Enable(a) => flag(a, mod_cmds::Flag::Enable),
+        Command::Disable(a) => flag(a, mod_cmds::Flag::Disable),
+        Command::Pin(a) => flag(a, mod_cmds::Flag::Pin),
+        Command::Unpin(a) => flag(a, mod_cmds::Flag::Unpin),
+        Command::Mods { target, json } => mod_cmds::list(target.instance.as_deref(), json),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(Reported) => ExitCode::FAILURE,
     }
+}
+
+fn flag(args: FlagArgs, flag: mod_cmds::Flag) -> Result<(), Reported> {
+    mod_cmds::set_flag(&args.mods, args.target.instance.as_deref(), flag)
 }
 
 fn init_logging() {

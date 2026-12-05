@@ -1,11 +1,13 @@
 //! Filesystem: app folders, logging, settings, the library and its instances;
-//! later the shared mod store and backups.
+//! the shared mod store; later backups.
 
 mod error;
 pub mod fsutil;
 pub mod instance;
 pub mod library;
 pub mod logging;
+pub mod manifest;
+pub mod mod_store;
 pub mod paths;
 pub mod settings;
 

@@ -271,6 +271,9 @@ pub struct PlatformDownload {
     pub content_type: Option<String>,
     #[serde(default)]
     pub install_size: Option<u64>,
+    /// RFC 0112: the gone mark of RFC 0078 applies to each entry on its own.
+    #[serde(default)]
+    pub unavailable_since: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -279,8 +282,11 @@ pub struct Install {
     pub root: Option<String>,
     #[serde(default)]
     pub derived: bool,
+    /// RFC 0035 anchor; absent means the type's default (`mods` for a mod).
     #[serde(default)]
     pub target: Option<String>,
+    #[serde(default)]
+    pub path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

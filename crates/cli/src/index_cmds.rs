@@ -11,7 +11,7 @@ use crate::Reported;
 
 const SUMMARY_WIDTH: usize = 70;
 
-fn open(offline: bool, policy: Policy) -> Result<Loaded, Reported> {
+pub fn open(offline: bool, policy: Policy) -> Result<Loaded, Reported> {
     let dir = ksamods_store::paths::index_cache_dir().map_err(|error| {
         eprintln!("{}", t!("error.no_app_dir", error = error));
         Reported
@@ -36,7 +36,7 @@ fn open(offline: bool, policy: Policy) -> Result<Loaded, Reported> {
 }
 
 /// What happened and what to do next, for each index error.
-fn describe(error: &Error) -> String {
+pub fn describe(error: &Error) -> String {
     match error {
         Error::Network { url, message } => t!("index.err_network", url = url, message = message),
         Error::Status { url, status } => t!("index.err_status", url = url, status = status),
@@ -44,6 +44,16 @@ fn describe(error: &Error) -> String {
         Error::Invalid(message) => t!("index.err_invalid", message = message),
         Error::UnsupportedSnapshot(version) => t!("index.err_snapshot", version = version),
         Error::NoCache => t!("index.err_no_cache"),
+        Error::Checksum {
+            url,
+            expected,
+            actual,
+        } => t!(
+            "index.err_checksum",
+            url = url,
+            expected = expected,
+            actual = actual
+        ),
     }
     .to_string()
 }

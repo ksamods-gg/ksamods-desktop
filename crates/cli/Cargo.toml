@@ -20,6 +20,7 @@ clap.workspace = true
 ksamods-store.workspace = true
 rust-i18n.workspace = true
 tracing.workspace = true
+ureq.workspace = true
 
 [lints]
 workspace = true

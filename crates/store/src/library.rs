@@ -11,7 +11,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use ksamods_core::names;
 
 use crate::Error;
-use crate::instance::{self, Instance, InstanceFile};
+use crate::instance::{self, Instance, InstanceFile, ModEntry};
+use crate::{manifest, mod_store};
 
 pub struct Library {
     root: PathBuf,
@@ -21,6 +22,24 @@ pub struct Library {
 /// process dies, so it never goes stale.
 pub struct LibraryLock {
     _file: File,
+}
+
+/// One change to an instance's mods.
+pub enum Change {
+    /// Puts the store entry `from` in as `mods/<id>`, replacing an installed copy.
+    Add {
+        id: String,
+        entry: ModEntry,
+        from: PathBuf,
+    },
+    Remove {
+        id: String,
+    },
+}
+
+enum Undo {
+    Created(PathBuf),
+    MovedAside { from: PathBuf, aside: PathBuf },
 }
 
 /// An instance folder whose `instance.toml` couldn't be read.
@@ -48,6 +67,120 @@ impl Library {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// The shared mod store; see [`mod_store`].
+    pub fn store_dir(&self) -> PathBuf {
+        self.root.join("store")
+    }
+
+    /// Applies `changes` to the instance's `mods/` folder, then records them
+    /// in the game's `manifest.toml` and in `instance.toml`. If any step
+    /// fails, the folder is put back as it was. `seed` is the game's
+    /// `Content/manifest.toml`, used when the instance has none yet.
+    pub fn apply(
+        &self,
+        _lock: &LibraryLock,
+        instance: &mut Instance,
+        changes: &[Change],
+        seed: Option<&Path>,
+    ) -> Result<(), Error> {
+        let mods = instance.dir.join("mods");
+        fs::create_dir_all(&mods).map_err(Error::io(&mods))?;
+        let mut file = instance.file.clone();
+        let mut undo = Vec::new();
+        let mut dropped = Vec::new();
+
+        let result = (|| {
+            for change in changes {
+                let (Change::Add { id, .. } | Change::Remove { id }) = change;
+                let managed = file.mods.keys().find(|k| names::same(k, id)).cloned();
+                let dir = mods.join(managed.as_deref().unwrap_or(id));
+                if dir.symlink_metadata().is_ok() {
+                    if managed.is_none() {
+                        return Err(Error::Unmanaged { path: dir });
+                    }
+                    let aside = mods.join(format!(".old-{id}"));
+                    let _ = fs::remove_dir_all(&aside);
+                    fs::rename(&dir, &aside).map_err(Error::io(&dir))?;
+                    undo.push(Undo::MovedAside { from: dir, aside });
+                }
+                if let Some(k) = managed {
+                    file.mods.remove(&k);
+                    dropped.push(k);
+                }
+                if let Change::Add { id, entry, from } = change {
+                    let dir = mods.join(id);
+                    let mut entry = entry.clone();
+                    undo.push(Undo::Created(dir.clone()));
+                    if let Err(error) = mod_store::link_dir(from, &dir) {
+                        tracing::warn!(%error, mod_id = id, "couldn't link; making a private copy");
+                        mod_store::copy_dir(from, &dir).map_err(Error::io(&dir))?;
+                        entry.copy = true;
+                    }
+                    file.mods.insert(id.clone(), entry);
+                }
+            }
+            // New mods go to the end of the load order in plan order, which puts
+            // dependencies before the mods that need them.
+            let added = changes.iter().filter_map(|c| match c {
+                Change::Add { id, .. } => Some(id.as_str()),
+                Change::Remove { .. } => None,
+            });
+            let managed: Vec<(&str, bool)> = added
+                .chain(file.mods.keys().map(String::as_str))
+                .filter_map(|id| file.mods.get_key_value(id))
+                .map(|(id, m)| (id.as_str(), m.enabled))
+                .collect();
+            let gone: Vec<&str> = dropped
+                .iter()
+                .map(String::as_str)
+                .filter(|d| !file.mods.keys().any(|k| names::same(k, d)))
+                .collect();
+            manifest::sync(
+                &instance.dir.join(manifest::FILE_NAME),
+                seed,
+                &managed,
+                &gone,
+            )?;
+            file.save(&instance.dir.join(instance::FILE_NAME))
+        })();
+
+        for step in undo.into_iter().rev() {
+            match (step, result.is_ok()) {
+                // Deleting never follows a link, so the store entry survives.
+                (Undo::MovedAside { aside, .. }, true) => {
+                    let _ = fs::remove_dir_all(&aside);
+                }
+                (Undo::Created(_), true) => {}
+                (Undo::Created(dir), false) => {
+                    let _ = fs::remove_dir_all(&dir);
+                }
+                (Undo::MovedAside { from, aside }, false) => {
+                    let _ = fs::rename(&aside, &from);
+                }
+            }
+        }
+        result?;
+        instance.file = file;
+        Ok(())
+    }
+
+    /// Saves flag changes (enabled, pinned) made to `instance.file.mods`.
+    pub fn save_mods(
+        &self,
+        _lock: &LibraryLock,
+        instance: &Instance,
+        seed: Option<&Path>,
+    ) -> Result<(), Error> {
+        let managed: Vec<(&str, bool)> = instance
+            .file
+            .mods
+            .iter()
+            .map(|(id, m)| (id.as_str(), m.enabled))
+            .collect();
+        manifest::sync(&instance.dir.join(manifest::FILE_NAME), seed, &managed, &[])?;
+        instance.file.save(&instance.dir.join(instance::FILE_NAME))
     }
 
     fn instances_dir(&self) -> PathBuf {
@@ -310,6 +443,102 @@ mod tests {
             lib.create(&lock, "bad"),
             Err(Error::InstanceExists(_))
         ));
+        drop(lock);
+        fs::remove_dir_all(lib.root()).unwrap();
+    }
+
+    #[test]
+    fn apply_links_replaces_removes_and_rolls_back() {
+        let lib = library("apply");
+        let lock = lib.lock().unwrap();
+        let mut inst = lib.create(&lock, "Play").unwrap();
+        let entry = |v: &str| {
+            let dir = lib.store_dir().join("Foo").join(v);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("mod.toml"), v).unwrap();
+            dir
+        };
+        let meta = |v: &str| ModEntry {
+            version: v.into(),
+            sha256: "00".into(),
+            enabled: true,
+            pinned: false,
+            dependency: false,
+            copy: false,
+        };
+        let (v1, v2) = (entry("1"), entry("2"));
+        let foo = inst.dir.join("mods/Foo");
+
+        lib.apply(
+            &lock,
+            &mut inst,
+            &[Change::Add {
+                id: "Foo".into(),
+                entry: meta("1"),
+                from: v1.clone(),
+            }],
+            None,
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(foo.join("mod.toml")).unwrap(), "1");
+        let manifest = fs::read_to_string(inst.dir.join(manifest::FILE_NAME)).unwrap();
+        assert!(manifest.contains("Core") && manifest.contains("Foo"));
+
+        // A failing change later in the list puts the replaced mod back.
+        fs::create_dir_all(inst.dir.join("mods/Hand")).unwrap();
+        let err = lib.apply(
+            &lock,
+            &mut inst,
+            &[
+                Change::Add {
+                    id: "Foo".into(),
+                    entry: meta("2"),
+                    from: v2.clone(),
+                },
+                Change::Add {
+                    id: "Hand".into(),
+                    entry: meta("1"),
+                    from: v1.clone(),
+                },
+            ],
+            None,
+        );
+        assert!(matches!(err, Err(Error::Unmanaged { .. })));
+        assert_eq!(fs::read_to_string(foo.join("mod.toml")).unwrap(), "1");
+        assert_eq!(inst.file.mods["Foo"].version, "1");
+
+        lib.apply(
+            &lock,
+            &mut inst,
+            &[Change::Add {
+                id: "Foo".into(),
+                entry: meta("2"),
+                from: v2.clone(),
+            }],
+            None,
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(foo.join("mod.toml")).unwrap(), "2");
+        lib.apply(
+            &lock,
+            &mut inst,
+            &[Change::Remove { id: "foo".into() }],
+            None,
+        )
+        .unwrap();
+        assert!(!foo.exists() && v1.join("mod.toml").is_file() && v2.join("mod.toml").is_file());
+        assert!(
+            InstanceFile::load(&inst.dir.join(instance::FILE_NAME))
+                .unwrap()
+                .mods
+                .is_empty()
+        );
+        assert!(
+            !fs::read_to_string(inst.dir.join(manifest::FILE_NAME))
+                .unwrap()
+                .contains("Foo")
+        );
+
         drop(lock);
         fs::remove_dir_all(lib.root()).unwrap();
     }

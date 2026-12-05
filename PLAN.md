@@ -154,6 +154,14 @@ M2 status (2026-12-05), ticked by the owner:
 - [ ] Download with sha256 verification (`download.sha256`; fall back to `download.mirrors`); shared store; link into the instance (see Data layout)
 - [ ] `install`, `remove`, `enable`, `disable`, `pin`, `unpin`
 - [ ] Conflict handling: stop, explain, offer to remove the mod that conflicts
+
+M3 status (2026-12-05), not ticked yet:
+- New crates, approved by the owner: `sha2` and `zip` (deflate and deflate64 only).
+- Resolver (`core::resolve`): `required` and `recommends` come along (`--without` drops a recommendation), `optional` and `suggests` are listed and added with `--with`, `any_of` is met by any member already there or else its first listed member. Conflicts honour their bounds. Compatibility follows RFC 0091, which replaced 0017's table: `game_max` blocks too, and only "unknown" just warns. Yanked and gone (RFC 0078) releases are skipped unless asked for by version. It's greedy with no backtracking: bounds are checked once more at the end, and a clash is reported, not worked around.
+- Downloads try the platform archive (RFC 0112), then `download.url`, then each mirror, keep the first whose sha256 matches, and run in parallel. Archives unpack into `store/<id>/<version>-<sha12>/`, which a second instance reuses without downloading.
+- Instances get a junction (Windows) or symlink (Linux), or a private copy when linking fails. ksamods records the mods in `instance.toml` and sets their entries in the instance's `manifest.toml` (Core first, dependencies before the mods that need them; the game's own entries and their order are left alone). A failed change puts the instance back as it was. A folder in `mods/` that ksamods didn't put there is never replaced.
+- Commands: `install ID[@VERSION]… [--with] [--without] [--remove-conflicting] [--dry-run]`, `remove`, `enable`, `disable`, `pin`, `unpin`, `mods [--json]`; all take `--instance`, defaulting to the active one. Removing a mod something still requires is refused. A conflict stops the plan and names both ways out: remove one, or `--remove-conflicting`.
+- Left for later: loaders install at launch (M4); store snapshots and "break out" after the game exits (M4, when ksamods watches the game); the "always copy" rule for mods that rewrite their own files waits until the index carries RFC 0035's `manages` (no listing has it yet); removing dependencies nothing needs any more, and cleaning unused store entries. The plan's "Download" size also counts archives already in the store.
  
 ### M4 — Launch
 - [ ] Install the mod loader automatically when a launch needs it; pin a loader version per instance

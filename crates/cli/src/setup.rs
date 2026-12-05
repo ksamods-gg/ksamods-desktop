@@ -4,7 +4,9 @@
 use std::path::PathBuf;
 
 use ksamods_core::names::NameProblem;
+use ksamods_game::Game;
 use ksamods_store::Error;
+use ksamods_store::instance::Instance;
 use ksamods_store::library::Library;
 use ksamods_store::settings::Settings;
 use rust_i18n::t;
@@ -39,6 +41,7 @@ pub fn describe(error: &Error) -> String {
             library = library.display(),
             profile = profile.display()
         ),
+        Error::Unmanaged { path } => t!("store.err_unmanaged", path = path.display()),
     }
     .to_string()
 }
@@ -81,4 +84,25 @@ pub fn library_dir(settings: &Settings) -> Result<PathBuf, Reported> {
 pub fn library(settings: &Settings) -> Result<Library, Reported> {
     let profile = ksamods_game::shared_profile_dir();
     Library::open(library_dir(settings)?, profile.as_deref()).map_err(store_failed)
+}
+
+/// The game the commands work with: the one set in settings, otherwise the
+/// newest one found. `None` when there's none, or the set folder lost it.
+pub fn game(settings: &Settings) -> Option<Game> {
+    match &settings.game_dir {
+        Some(dir) => Game::open(dir),
+        None => ksamods_game::detect().into_iter().next().map(|(_, g)| g),
+    }
+}
+
+/// The instance named by `--instance`, or the active one.
+pub fn instance(
+    settings: &Settings,
+    library: &Library,
+    name: Option<&str>,
+) -> Result<Instance, Reported> {
+    let Some(name) = name.or(settings.active_instance.as_deref()) else {
+        return Err(fail(t!("instance.none_active")));
+    };
+    library.instance(name).map_err(store_failed)
 }
