@@ -1,11 +1,12 @@
 //! The operations the CLI and the app share: load what a command works on,
 //! plan and run installs and removals, launch and watch the game. Nothing
 //! here prints; results, [`Error`]s and progress [`Event`]s carry data, and
-//! each front end turns them into text in the user's language.
+//! [`text`] words them the same way for both front ends.
 
 pub mod env;
 pub mod launch;
 pub mod mods;
+pub mod text;
 
 use std::path::PathBuf;
 
@@ -13,6 +14,8 @@ pub use ksamods_core;
 pub use ksamods_game;
 pub use ksamods_index;
 pub use ksamods_store;
+
+rust_i18n::i18n!("../../locales", fallback = "en");
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

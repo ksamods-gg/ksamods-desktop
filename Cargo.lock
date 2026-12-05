@@ -4024,6 +4024,7 @@ dependencies = [
  "ksamods-game",
  "ksamods-index",
  "ksamods-store",
+ "rust-i18n",
  "thiserror 2.0.21",
  "tracing",
  "ureq",

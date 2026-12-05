@@ -1,0 +1,344 @@
+//! What errors, plans and events say, in the user's language: shared so the
+//! CLI and the app word things the same way. Each text says what happened
+//! and, where there's something to do, what to do next.
+
+use ksamods_core::loader::Problem;
+use ksamods_core::model::{ContentType, DependencyKind};
+use ksamods_core::names::NameProblem;
+use ksamods_core::resolve::{Blocker, Extra, Note, Range, Step, Why};
+use rust_i18n::t;
+
+use crate::{Error, Event, FetchError, size_text};
+
+
+pub fn index_error(error: &ksamods_index::Error) -> String {
+    use ksamods_index::Error as E;
+    match error {
+        E::Network { url, message } => t!("index.err_network", url = url, message = message),
+        E::Status { url, status } => t!("index.err_status", url = url, status = status),
+        E::Io { path, source } => t!("index.err_io", path = path.display(), error = source),
+        E::Invalid(message) => t!("index.err_invalid", message = message),
+        E::UnsupportedSnapshot(version) => t!("index.err_snapshot", version = version),
+        E::NoCache => t!("index.err_no_cache"),
+        E::Checksum {
+            url,
+            expected,
+            actual,
+        } => t!(
+            "index.err_checksum",
+            url = url,
+            expected = expected,
+            actual = actual
+        ),
+    }
+    .to_string()
+}
+
+pub fn store_error(error: &ksamods_store::Error) -> String {
+    use ksamods_store::Error as E;
+    match error {
+        E::Io { path, source } => t!("store.err_io", path = path.display(), error = source),
+        E::Invalid { path, message } => t!(
+            "store.err_invalid",
+            path = path.display(),
+            message = message
+        ),
+        E::NewerFormat { path, .. } => t!("store.err_newer", path = path.display()),
+        E::Locked { path } => t!("store.err_locked", path = path.display()),
+        E::Name(problem) => name_problem(problem).into(),
+        E::InstanceExists(name) => t!("store.err_exists", name = name),
+        E::NoInstance(name) => t!("store.err_no_instance", name = name),
+        E::InsideSharedProfile { library, profile } => t!(
+            "store.err_inside_profile",
+            library = library.display(),
+            profile = profile.display()
+        ),
+        E::Unmanaged { path } => t!("store.err_unmanaged", path = path.display()),
+    }
+    .to_string()
+}
+
+pub fn name_problem(problem: &NameProblem) -> String {
+    match problem {
+        NameProblem::Empty => t!("name.empty"),
+        NameProblem::TooLong { max } => t!("name.too_long", max = max),
+        NameProblem::Character(c) if c.is_control() => t!("name.character", c = c.escape_debug()),
+        NameProblem::Character(c) => t!("name.character", c = c),
+        NameProblem::EdgeSpaceOrDot => t!("name.edge"),
+        NameProblem::Reserved => t!("name.reserved"),
+    }
+    .to_string()
+}
+
+pub fn loader_problem(p: &Problem) -> String {
+    match p {
+        Problem::TwoLoaders { a, a_by, b, b_by } => {
+            t!("launch.two_loaders", a = a, a_by = a_by, b = b, b_by = b_by)
+        }
+        Problem::NotInIndex { id } if id.is_empty() => t!("launch.no_loader_listed"),
+        Problem::NotInIndex { id } => t!("launch.loader_not_in_index", id = id),
+        Problem::NoRelease { id, range } => t!(
+            "launch.no_loader_release",
+            id = id,
+            min = range.min.as_deref().unwrap_or("-"),
+            max = range.max.as_deref().unwrap_or("-")
+        ),
+        Problem::Undescribed { id } => t!("launch.undescribed", id = id),
+        Problem::NoInstanceSupport { id } => t!("launch.no_instance_support", id = id),
+    }
+    .to_string()
+}
+
+/// One line per failed download first, when there are several.
+pub fn error(error: &Error) -> String {
+    match error {
+        Error::NoAppDir(error) => t!("error.no_app_dir", error = error).to_string(),
+        Error::Index(e) => index_error(e),
+        Error::Store(e) => store_error(e),
+        Error::NoActiveInstance => t!("instance.none_active").to_string(),
+        Error::NotInstalled(id) => t!("plan.b_not_installed", id = id).to_string(),
+        Error::NoGame => t!("launch.no_game").to_string(),
+        Error::Fetch(failures) => {
+            let mut lines: Vec<String> = failures
+                .iter()
+                .map(|f| {
+                    match f {
+                        FetchError::Download { id, error } => {
+                            t!("plan.download_failed", id = id, reason = index_error(error))
+                        }
+                        FetchError::Unpack { id, error } => {
+                            t!("plan.unpack_failed", id = id, reason = store_error(error))
+                        }
+                    }
+                    .to_string()
+                })
+                .collect();
+            lines.push(t!("plan.fetch_failed").to_string());
+            lines.join("\n")
+        }
+        Error::Loader(problem) => loader_problem(problem),
+        Error::Launch { loader, error } => {
+            t!("launch.err_prepare", id = loader, reason = error).to_string()
+        }
+        Error::Running(name) => t!("launch.running", name = name).to_string(),
+    }
+}
+
+/// What an event says, and whether it's a warning. `None` for events that
+/// say nothing on their own.
+pub fn event(event: &Event) -> Option<(String, bool)> {
+    let (text, warning) = match event {
+        Event::Downloading { id, version, size } => (
+            t!(
+                "plan.downloading",
+                id = id,
+                version = version,
+                size = size_text(*size)
+            ),
+            false,
+        ),
+        Event::Downloaded { .. } | Event::Started { .. } => return None,
+        Event::IndexStale(reason) => (t!("index.stale", reason = reason), true),
+        Event::NoGame => (t!("plan.no_game"), true),
+        Event::LoaderPinned { id, version } => (
+            t!("launch.loader_pinned", id = id, version = version),
+            false,
+        ),
+        Event::Settled { minutes } => (t!("launch.settled", minutes = minutes), false),
+        Event::BrokeOut { id, instances } => (
+            t!(
+                "launch.broke_out",
+                id = id,
+                instances = instances.join(", ")
+            ),
+            false,
+        ),
+        Event::BreakOutFailed { id, error } => {
+            (t!("launch.break_out_failed", id = id, reason = error), true)
+        }
+    };
+    Some((text.to_string(), warning))
+}
+
+pub fn why(why: &Why) -> String {
+    match why {
+        Why::Requested => String::new(),
+        Why::RequiredBy(by) => t!("plan.why_required", by = by).to_string(),
+        Why::RecommendedBy(by) => t!("plan.why_recommended", by = by).to_string(),
+        Why::ChosenFor(by) => t!("plan.why_chosen", by = by).to_string(),
+        Why::ConflictsWith(by) => t!("plan.why_conflict", by = by).to_string(),
+    }
+}
+
+pub fn range(range: &Range) -> String {
+    match (&range.min, &range.max) {
+        (Some(min), Some(max)) if min == max => min.clone(),
+        (Some(min), Some(max)) => format!("{min} – {max}"),
+        (Some(min), None) => format!(">= {min}"),
+        (None, Some(max)) => format!("<= {max}"),
+        (None, None) => t!("plan.any_version").to_string(),
+    }
+}
+
+/// A plan step and why it's there.
+pub fn step(step: &Step) -> String {
+    let (what, reason) = match step {
+        Step::Install {
+            id,
+            version,
+            replaces: Some(old),
+            why: w,
+        } => (
+            t!("plan.update", id = id, from = old, to = version).to_string(),
+            w,
+        ),
+        Step::Install {
+            id,
+            version,
+            replaces: None,
+            why: w,
+        } => (format!("{id} {version}"), w),
+        Step::Remove {
+            id,
+            version,
+            why: w,
+        } => (t!("plan.remove", id = id, version = version).to_string(), w),
+    };
+    format!("{what}  {}", why(reason)).trim_end().to_string()
+}
+
+pub fn note(note: &Note) -> String {
+    match note {
+        Note::AlreadyInstalled { id, version } => {
+            t!("plan.note_installed", id = id, version = version)
+        }
+        Note::CompatUnknown { id, version } => {
+            t!("plan.note_compat_unknown", id = id, version = version)
+        }
+        Note::OsUntested { id, version, os } => t!(
+            "plan.note_os",
+            id = id,
+            version = version,
+            os = os.join(", "),
+            this = std::env::consts::OS
+        ),
+        Note::Deprecated {
+            id,
+            superseded_by: Some(by),
+        } => t!("plan.note_deprecated_by", id = id, by = by),
+        Note::Deprecated {
+            id,
+            superseded_by: None,
+        } => t!("plan.note_deprecated", id = id),
+        Note::NotInIndex { id, needed_by } => {
+            t!("plan.note_not_in_index", id = id, by = needed_by)
+        }
+        Note::NeedsLoader { id, loader, min } => {
+            t!("plan.note_loader", id = id, loader = loader, min = min)
+        }
+        Note::Yanked {
+            id,
+            version,
+            reason,
+        } => t!(
+            "plan.note_yanked",
+            id = id,
+            version = version,
+            reason = reason.as_deref().unwrap_or("-")
+        ),
+    }
+    .to_string()
+}
+
+/// "MyMod  (recommended by Other)".
+pub fn extra(e: &Extra) -> String {
+    let kind = match e.kind {
+        DependencyKind::Optional => t!("plan.kind_optional"),
+        DependencyKind::Suggests => t!("plan.kind_suggests"),
+        _ => t!("plan.kind_recommends"),
+    };
+    format!("{}  ({kind} {})", e.id, e.of)
+}
+
+pub fn blocker(b: &Blocker) -> String {
+    match b {
+        Blocker::NotFound { id } => t!("plan.b_not_found", id = id),
+        Blocker::NotInstalled { id } => t!("plan.b_not_installed", id = id),
+        Blocker::NotAMod { id, kind } => match kind {
+            ContentType::ModLoader => t!("plan.b_loader", id = id),
+            ContentType::Modpack => t!("plan.b_pack", id = id),
+            _ => t!("plan.b_unknown_type", id = id),
+        },
+        Blocker::UnsupportedLayout { id, version } => {
+            t!("plan.b_layout", id = id, version = version)
+        }
+        Blocker::NoSuchVersion { id, version } => {
+            t!("plan.b_no_version", id = id, version = version)
+        }
+        Blocker::NoRelease {
+            id,
+            channel,
+            incompatible: true,
+        } => t!("plan.b_none_compatible", id = id, channel = channel),
+        Blocker::NoRelease {
+            id,
+            channel,
+            incompatible: false,
+        } => t!("plan.b_none_on_channel", id = id, channel = channel),
+        Blocker::Incompatible { id, version } => {
+            t!("plan.b_incompatible", id = id, version = version)
+        }
+        Blocker::Unavailable { id, version } => {
+            t!("plan.b_unavailable", id = id, version = version)
+        }
+        Blocker::Unsatisfied {
+            id,
+            version,
+            needed_by,
+            range: r,
+        } => t!(
+            "plan.b_unsatisfied",
+            id = id,
+            version = version,
+            by = needed_by,
+            range = range(r)
+        ),
+        Blocker::Pinned {
+            id,
+            version,
+            needed_by,
+            range: r,
+        } if needed_by.is_empty() => t!(
+            "plan.b_pinned_asked",
+            id = id,
+            version = version,
+            range = range(r)
+        ),
+        Blocker::Pinned {
+            id,
+            version,
+            needed_by,
+            range: r,
+        } => t!(
+            "plan.b_pinned",
+            id = id,
+            version = version,
+            by = needed_by,
+            range = range(r)
+        ),
+        Blocker::Conflict {
+            id,
+            version,
+            with,
+            with_version,
+        } => t!(
+            "plan.b_conflict",
+            id = id,
+            version = version,
+            with = with,
+            with_version = with_version
+        ),
+        Blocker::NeededBy { id, by } => t!("plan.b_needed_by", id = id, by = by),
+    }
+    .to_string()
+}

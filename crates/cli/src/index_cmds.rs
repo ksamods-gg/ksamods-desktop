@@ -37,25 +37,7 @@ pub fn open(offline: bool, policy: Policy) -> Result<Loaded, Reported> {
 
 /// What happened and what to do next, for each index error.
 pub fn describe(error: &Error) -> String {
-    match error {
-        Error::Network { url, message } => t!("index.err_network", url = url, message = message),
-        Error::Status { url, status } => t!("index.err_status", url = url, status = status),
-        Error::Io { path, source } => t!("index.err_io", path = path.display(), error = source),
-        Error::Invalid(message) => t!("index.err_invalid", message = message),
-        Error::UnsupportedSnapshot(version) => t!("index.err_snapshot", version = version),
-        Error::NoCache => t!("index.err_no_cache"),
-        Error::Checksum {
-            url,
-            expected,
-            actual,
-        } => t!(
-            "index.err_checksum",
-            url = url,
-            expected = expected,
-            actual = actual
-        ),
-    }
-    .to_string()
+    ksamods_ops::text::index_error(error)
 }
 
 pub fn refresh(offline: bool) -> Result<(), Reported> {
