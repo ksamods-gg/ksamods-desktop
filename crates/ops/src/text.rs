@@ -8,8 +8,8 @@ use ksamods_core::names::NameProblem;
 use ksamods_core::resolve::{Blocker, Extra, Note, Range, Step, Why};
 use rust_i18n::t;
 
+use crate::launch::Outcome;
 use crate::{Error, Event, FetchError, size_text};
-
 
 pub fn index_error(error: &ksamods_index::Error) -> String {
     use ksamods_index::Error as E;
@@ -341,4 +341,38 @@ pub fn blocker(b: &Blocker) -> String {
         Blocker::NeededBy { id, by } => t!("plan.b_needed_by", id = id, by = by),
     }
     .to_string()
+}
+
+/// What went wrong in a session that [`Outcome::failed`], from what the logs
+/// show, and where to look. One line per entry, indented as a block.
+pub fn outcome(o: &Outcome) -> Vec<String> {
+    let report = &o.report;
+    let mut lines = Vec::new();
+    if !report.game_started {
+        lines.push(t!("launch.never_started").to_string());
+        let text = std::fs::read_to_string(&o.output).unwrap_or_default();
+        let output: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+        for line in &output[output.len().saturating_sub(10)..] {
+            lines.push(format!("    {line}"));
+        }
+    } else if report.crashed || !o.exit_ok {
+        lines.push(t!("launch.crashed").to_string());
+    }
+    for s in &report.suspects {
+        lines.push(format!(
+            "  {}",
+            t!("launch.suspect", id = s.id, line = s.line)
+        ));
+    }
+    if !report.suspects.is_empty() {
+        lines.push(format!("  {}", t!("launch.suspect_hint")));
+    }
+    for e in &report.errors {
+        lines.push(format!("    {e}"));
+    }
+    lines.push(t!("launch.logs", path = o.output.display()).to_string());
+    for log in &report.game_logs {
+        lines.push(format!("  {}", log.display()));
+    }
+    lines
 }

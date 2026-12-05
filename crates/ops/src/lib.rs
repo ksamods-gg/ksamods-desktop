@@ -4,6 +4,7 @@
 //! [`text`] words them the same way for both front ends.
 
 pub mod env;
+pub mod instances;
 pub mod launch;
 pub mod mods;
 pub mod text;

@@ -28,13 +28,17 @@ use ksamods_ops::ksamods_index::{MAX_AGE, Policy};
 use ksamods_ops::{env, size_text};
 use rust_i18n::t;
 
+use crate::actions;
 use crate::images::{Images, Slot};
+use crate::tasks::{Finished, Tasks};
 
 /// What the page needs from disk and the network, loaded off the UI thread.
 struct Data {
     index: Index,
     /// Lower-case ids of the active instance's mods.
     installed: BTreeSet<String>,
+    /// The instance Install acts on.
+    active: Option<String>,
     game_revision: Option<u64>,
     channel: Channel,
 }
@@ -47,19 +51,24 @@ impl Data {
                 *stale.lock().unwrap() = Some(reason);
             }
         })
-        .map_err(|e| e.to_string())?;
-        let (settings, _) = env::load_settings().map_err(|e| e.to_string())?;
+        .map_err(|e| ksamods_ops::text::error(&e))?;
+        let (settings, _) = env::load_settings().map_err(|e| ksamods_ops::text::error(&e))?;
         // No library or instance yet just means nothing is installed.
-        let installed = env::library(&settings)
+        let instance = env::library(&settings)
             .and_then(|lib| env::instance(&settings, &lib, None))
+            .ok();
+        let installed = instance
+            .as_ref()
             .map(|i| i.file.mods.keys().map(|k| k.to_lowercase()).collect())
             .unwrap_or_default();
+        let active = instance.map(|i| i.name);
         let game_revision = env::game(&settings)
             .and_then(|g| g.version)
             .map(|v| v.revision);
         let data = Data {
             index: loaded.index,
             installed,
+            active,
             game_revision,
             channel: settings.channel,
         };
@@ -266,11 +275,17 @@ pub struct Discover {
     status: Status,
     page: Option<Page>,
     images: Entity<Images>,
+    tasks: Entity<Tasks>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Discover {
-    pub fn new(images: Entity<Images>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        images: Entity<Images>,
+        tasks: Entity<Tasks>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mods = Mods {
             data: None,
             loading: true,
@@ -295,12 +310,16 @@ impl Discover {
                 this.list.update(cx, |_, cx| cx.notify());
                 cx.notify();
             }),
+            // Installs, removals and a new active instance change the tags.
+            cx.subscribe(&tasks, |this, _, _: &Finished, cx| this.reload(cx)),
+            cx.observe(&tasks, |_, _, cx| cx.notify()),
         ];
         let mut this = Self {
             list,
             status: Status::Loading,
             page: None,
             images,
+            tasks,
             _subscriptions: subscriptions,
         };
         this.reload(cx);
@@ -377,6 +396,40 @@ impl Discover {
             }
         }
         found
+    }
+
+    /// Install into the active instance, or why that can't happen now.
+    fn install_button(
+        &self,
+        data: &Data,
+        listing: &Listing,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let installed = data.is_installed(listing);
+        let busy = data
+            .active
+            .as_deref()
+            .is_some_and(|name| self.tasks.read(cx).is_running(&actions::mods_key(name)));
+        let button = Button::new("install")
+            .icon(IconName::Plus)
+            .primary()
+            .loading(busy)
+            .disabled(installed || busy || data.active.is_none());
+        let button = match &data.active {
+            None => button
+                .label(t!("discover.install").to_string())
+                .tooltip(t!("discover.no_instance").to_string()),
+            Some(_) if installed => button.label(t!("discover.installed").to_string()),
+            Some(name) => {
+                let (name, id) = (name.clone(), listing.id.clone());
+                button
+                    .label(t!("discover.install_into", name = name).to_string())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        actions::install(&this.tasks, name.clone(), id.clone(), cx)
+                    }))
+            }
+        };
+        h_flex().child(button)
     }
 
     fn render_list(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -568,6 +621,7 @@ impl Discover {
                             ),
                     ),
             )
+            .child(self.install_button(&data, listing, cx))
             .child(div().child(a.summary.clone()))
             .child(facts)
             .child(

@@ -3,18 +3,24 @@
 use std::path::PathBuf;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::TitleBar;
 use gpui_kit::component::alert::Alert;
+use gpui_kit::component::badge::Badge;
 use gpui_kit::component::button::Button;
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::sidebar::{Sidebar, SidebarMenu, SidebarMenuItem};
+use gpui_kit::component::{TitleBar, WindowExt};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rust_i18n::t;
 
 rust_i18n::i18n!("../../locales", fallback = "en");
 
+mod actions;
 mod assets;
 mod discover;
 mod images;
+mod instances;
+mod tasks;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -51,15 +57,66 @@ struct Shell {
     logs_dir: Option<PathBuf>,
     last_crash: Option<String>,
     page: Page,
+    tasks: Entity<tasks::Tasks>,
     discover: Entity<discover::Discover>,
+    instances: Entity<instances::Instances>,
+    tasks_page: Entity<tasks::TasksPage>,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl Shell {
+    fn new(
+        logs_dir: Option<PathBuf>,
+        last_crash: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let tasks = cx.new(|_| tasks::Tasks::default());
+        let images = cx.new(images::Images::new);
+        let discover = cx.new(|cx| discover::Discover::new(images, tasks.clone(), window, cx));
+        let instances = cx.new(|cx| instances::Instances::new(tasks.clone(), window, cx));
+        let tasks_page = cx.new(|cx| tasks::TasksPage::new(tasks.clone(), cx));
+        let subscriptions = vec![
+            // Nothing fails silently: every failure is a toast, and so is
+            // every success worth announcing.
+            cx.subscribe_in(
+                &tasks,
+                window,
+                |_, _, done: &tasks::Finished, window, cx| {
+                    if done.ok && !done.announce {
+                        return;
+                    }
+                    let note = if done.ok {
+                        Notification::success(done.message.clone())
+                    } else {
+                        Notification::error(done.message.clone())
+                    };
+                    window.push_notification(note.title(done.title.clone()), cx);
+                },
+            ),
+            cx.observe(&tasks, |_, _, cx| cx.notify()),
+        ];
+        Self {
+            logs_dir,
+            last_crash,
+            page: Page::Discover,
+            tasks,
+            discover,
+            instances,
+            tasks_page,
+            _subscriptions: subscriptions,
+        }
+    }
+
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let running = self.tasks.read(cx).running();
         let items = Page::ALL.map(|page| {
             SidebarMenuItem::new(page.label())
                 .icon(page.icon())
                 .active(self.page == page)
+                .when(page == Page::Tasks && running > 0, |item| {
+                    item.suffix(move |_, _| Badge::new().count(running))
+                })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.page = page;
                     cx.notify();
@@ -73,7 +130,9 @@ impl Shell {
     fn page(&self) -> AnyElement {
         match self.page {
             Page::Discover => self.discover.clone().into_any_element(),
-            _ => div()
+            Page::Instances => self.instances.clone().into_any_element(),
+            Page::Tasks => self.tasks_page.clone().into_any_element(),
+            Page::Settings => div()
                 .p_4()
                 .child(t!("nav.coming").to_string())
                 .into_any_element(),
@@ -180,14 +239,7 @@ fn main() {
                 ..TitleBar::window_options()
             };
             gpui_kit::open_window(options, cx, |window, cx| {
-                let images = cx.new(images::Images::new);
-                let discover = cx.new(|cx| discover::Discover::new(images, window, cx));
-                cx.new(|_| Shell {
-                    logs_dir,
-                    last_crash,
-                    page: Page::Discover,
-                    discover,
-                })
+                cx.new(|cx| Shell::new(logs_dir, last_crash, window, cx))
             })
             .expect("failed to open window");
         });

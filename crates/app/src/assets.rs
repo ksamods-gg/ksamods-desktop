@@ -6,7 +6,10 @@ use std::borrow::Cow;
 use gpui_kit::assets::Assets;
 use gpui_kit::{AssetSource, Result, SharedString};
 
-gpui_kit::assets::icon_assets!(ExtraIcons, [Package, Compass, Boxes, ListChecks]);
+gpui_kit::assets::icon_assets!(
+    ExtraIcons,
+    [Package, Compass, Boxes, ListChecks, Pin, Trash]
+);
 
 pub struct AppAssets;
 

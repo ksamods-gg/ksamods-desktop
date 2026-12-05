@@ -8,10 +8,7 @@ use crate::Reported;
 use crate::setup::{self, fail};
 
 pub fn create(name: &str) -> Result<(), Reported> {
-    let (mut settings, path) = setup::load_settings()?;
-    let library = setup::library(&settings)?;
-    let lock = library.lock().map_err(setup::store_failed)?;
-    let instance = library.create(&lock, name).map_err(setup::store_failed)?;
+    let (instance, activated) = ksamods_ops::instances::create(name).map_err(setup::ops_failed)?;
     println!(
         "{}",
         t!(
@@ -20,9 +17,7 @@ pub fn create(name: &str) -> Result<(), Reported> {
             dir = instance.dir.display()
         )
     );
-    if settings.active_instance.is_none() {
-        settings.active_instance = Some(instance.name.clone());
-        setup::save_settings(&settings, &path)?;
+    if activated {
         println!("{}", t!("instance.now_active", name = instance.name));
     }
     Ok(())
@@ -148,11 +143,7 @@ pub fn delete(name: &str, yes: bool) -> Result<(), Reported> {
 }
 
 pub fn activate(name: &str) -> Result<(), Reported> {
-    let (mut settings, path) = setup::load_settings()?;
-    let library = setup::library(&settings)?;
-    let instance = library.instance(name).map_err(setup::store_failed)?;
-    settings.active_instance = Some(instance.name.clone());
-    setup::save_settings(&settings, &path)?;
-    println!("{}", t!("instance.now_active", name = instance.name));
+    let name = ksamods_ops::instances::activate(name).map_err(setup::ops_failed)?;
+    println!("{}", t!("instance.now_active", name = name));
     Ok(())
 }
