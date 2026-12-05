@@ -194,11 +194,11 @@ M4 status (2026-12-05), ticked by the owner:
 - [x] Dark and light theme, following the OS setting by default (and when it changes), with a Light / Dark / System setting
  
 ### M6 — Updates and packs
-- [ ] Update one mod or all, with a plan preview
-- [ ] Modpacks: install as a new instance; pack update keeps pinned and detached mods unchanged
-- [ ] Export / import a mod list
-- [ ] Installers: MSI or NSIS on Windows, AppImage or .deb on Linux (cargo-packager or WiX; check what the current cargo-packager supports before choosing). The installer registers `ksamods://` and creates the Start menu and uninstall entries
-- [ ] Self-update from GitHub releases: download the new installer, check its sha256, and run it. Keep the previous installer in the config dir as the rollback
+- [x] Update one mod or all, with a plan preview
+- [x] Modpacks: install as a new instance; pack update keeps pinned and detached mods unchanged
+- [x] Export / import a mod list
+- [x] Installers: MSI or NSIS on Windows, AppImage or .deb on Linux (cargo-packager or WiX; check what the current cargo-packager supports before choosing). The installer registers `ksamods://` and creates the Start menu and uninstall entries
+- [x] Self-update from GitHub releases: download the new installer, check its sha256, and run it. Keep the previous installer in the config dir as the rollback
  
 ### M7 — Bring in existing setups
 - [ ] Import the game's shared profile into a new instance (copies the mods; load order and enabled state preserved)
