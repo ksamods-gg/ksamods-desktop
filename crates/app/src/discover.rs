@@ -18,7 +18,9 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::text::TextView;
-use gpui_kit::component::{ActiveTheme, Disableable, Icon, IndexPath, Sizable, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme, Disableable, Icon, IndexPath, Selectable, Sizable, h_flex, v_flex,
+};
 use gpui_kit::*;
 use ksamods_ops::ksamods_core::channel::{self, Channel};
 use ksamods_ops::ksamods_core::compat::{self, Compat};
@@ -139,9 +141,83 @@ pub struct Mods {
     visible: Vec<usize>,
     selected: Option<usize>,
     images: Entity<Images>,
+    /// Cards instead of rows: each list row then holds `columns` cards.
+    grid: bool,
+    columns: usize,
+    /// Cards open the mod page themselves; the list only knows rows.
+    discover: WeakEntity<Discover>,
 }
 
+/// The narrowest a card gets, gap included.
+const CARD_MIN: f32 = 260.;
+
 impl Mods {
+    fn card(&self, data: &Data, pos: usize, cx: &mut App) -> AnyElement {
+        let listing = &data.index.listings[pos];
+        let version = data.latest(listing).map(|r| r.version.clone());
+        let summary = listing
+            .authored
+            .as_ref()
+            .map(|a| a.summary.clone())
+            .unwrap_or_default();
+        let discover = self.discover.clone();
+        let theme = cx.theme();
+        let (muted, foreground, border, hover) = (
+            theme.muted_foreground,
+            theme.foreground,
+            theme.border,
+            theme.tokens.list_hover,
+        );
+        v_flex()
+            .id(("card", pos))
+            .flex_1()
+            .min_w_0()
+            // The list makes every row as tall as the first, so cards are fixed.
+            .h(px(166.))
+            .overflow_hidden()
+            .gap_2()
+            .p_3()
+            .border_1()
+            .border_color(border)
+            .rounded_lg()
+            .text_color(foreground)
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                discover.update(cx, |d, cx| d.open(pos, cx)).ok();
+            })
+            .child(
+                h_flex()
+                    .gap_3()
+                    .child(icon(&self.images, listing, px(56.), cx))
+                    .child(
+                        v_flex()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .truncate()
+                                    .child(listing.name().to_string()),
+                            )
+                            .children(version.map(|v| div().text_xs().text_color(muted).child(v))),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .h(px(40.))
+                    .overflow_hidden()
+                    .text_sm()
+                    .text_color(muted)
+                    .line_clamp(2)
+                    .text_ellipsis()
+                    .child(summary),
+            )
+            .child(h_flex().gap_1().flex_wrap().children(badges(data, listing)))
+            .into_any_element()
+    }
+
     fn refilter(&mut self) {
         self.visible = match &self.data {
             None => Vec::new(),
@@ -180,7 +256,11 @@ impl ListDelegate for Mods {
     }
 
     fn items_count(&self, _: usize, _: &App) -> usize {
-        self.visible.len()
+        if self.grid {
+            self.visible.len().div_ceil(self.columns)
+        } else {
+            self.visible.len()
+        }
     }
 
     fn render_item(
@@ -190,6 +270,26 @@ impl ListDelegate for Mods {
         cx: &mut Context<ListState<Self>>,
     ) -> Option<ListItem> {
         let data = self.data.clone()?;
+        if self.grid {
+            let start = ix.row * self.columns;
+            let row = self.visible.get(start..)?;
+            let row = &row[..row.len().min(self.columns)];
+            let cards: Vec<AnyElement> = row.iter().map(|&pos| self.card(&data, pos, cx)).collect();
+            // Fillers keep a short last row's cards as wide as the others.
+            let fillers = (cards.len()..self.columns).map(|_| div().flex_1().min_w_0());
+            // Disabled: the cards take the clicks, not the row.
+            return Some(
+                ListItem::new(ix).disabled(true).px_0().child(
+                    h_flex()
+                        .w_full()
+                        .gap_3()
+                        .py_1p5()
+                        .items_start()
+                        .children(cards)
+                        .children(fillers),
+                ),
+            );
+        }
         let listing = &data.index.listings[*self.visible.get(ix.row)?];
         let version = data.latest(listing).map(|r| r.version.clone());
         let summary = listing
@@ -295,12 +395,19 @@ impl Discover {
             visible: Vec::new(),
             selected: None,
             images: images.clone(),
+            grid: false,
+            columns: 1,
+            discover: cx.weak_entity(),
         };
         let list = cx.new(|cx| ListState::new(mods, window, cx).searchable(true));
         let subscriptions = vec![
             cx.subscribe_in(&list, window, |this, list, event: &ListEvent, _, cx| {
                 if let ListEvent::Confirm(ix) = event {
-                    let pos = list.read(cx).delegate().visible.get(ix.row).copied();
+                    let mods = list.read(cx).delegate();
+                    // In the grid a row is several mods; the cards open them.
+                    let pos = (!mods.grid)
+                        .then(|| mods.visible.get(ix.row).copied())
+                        .flatten();
                     if let Some(pos) = pos {
                         this.open(pos, cx);
                     }
@@ -432,10 +539,32 @@ impl Discover {
         h_flex().child(button)
     }
 
-    fn render_list(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (hide_installed, hide_incompatible) = {
+    fn render_list(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // ponytail: the page's width from the window less the kit sidebar's
+        // default width and our padding; measure the element if the sidebar
+        // ever resizes.
+        let width = f32::from(window.viewport_size().width) - 255. - 32.;
+        let columns = ((width / CARD_MIN) as usize).max(1);
+        let (hide_installed, hide_incompatible, grid) = {
             let m = self.list.read(cx).delegate();
-            (m.hide_installed, m.hide_incompatible)
+            (m.hide_installed, m.hide_incompatible, m.grid)
+        };
+        if grid && self.list.read(cx).delegate().columns != columns {
+            self.list.update(cx, |list, cx| {
+                list.delegate_mut().columns = columns;
+                cx.notify();
+            });
+        }
+        let view = |id: &'static str, icon: IconName, tip: String, on: bool| {
+            Button::new(id)
+                .icon(icon)
+                .ghost()
+                .small()
+                .selected(grid == on)
+                .tooltip(tip)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.update_mods(cx, |m| m.grid = on);
+                }))
         };
         let alert = match &self.status {
             Status::Failed(e) => Some(Alert::error(
@@ -477,6 +606,21 @@ impl Discover {
                             })),
                     )
                     .child(div().flex_1())
+                    .child(
+                        h_flex()
+                            .child(view(
+                                "view-list",
+                                IconName::LayoutList,
+                                t!("discover.view_list").to_string(),
+                                false,
+                            ))
+                            .child(view(
+                                "view-grid",
+                                IconName::LayoutGrid,
+                                t!("discover.view_grid").to_string(),
+                                true,
+                            )),
+                    )
                     .child(
                         Button::new("reload")
                             .icon(IconName::RefreshCw)
@@ -657,7 +801,7 @@ impl Discover {
 }
 
 impl Render for Discover {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         match self.page.take() {
             Some(page) => {
                 let element = self.render_page(&page, cx);
@@ -665,7 +809,7 @@ impl Render for Discover {
                 self.page.get_or_insert(page);
                 element
             }
-            None => self.render_list(cx).into_any_element(),
+            None => self.render_list(window, cx).into_any_element(),
         }
     }
 }
