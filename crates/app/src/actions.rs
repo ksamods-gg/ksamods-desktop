@@ -2,11 +2,12 @@
 //! the CLI.
 
 use gpui_kit::*;
-use ksamods_ops::ksamods_core::model::Index;
+use ksamods_ops::ksamods_core::model::{Index, PackVersion};
+use ksamods_ops::ksamods_core::names;
 use ksamods_ops::ksamods_core::resolve::{Choices, Plan};
 use ksamods_ops::ksamods_index::{MAX_AGE, Policy};
 use ksamods_ops::mods::{self, Flag, Target};
-use ksamods_ops::{OnEvent, env, instances, launch, text};
+use ksamods_ops::{OnEvent, env, instances, launch, packs, text};
 use rust_i18n::t;
 
 use crate::tasks::{Say, Tasks, events};
@@ -32,11 +33,13 @@ pub fn launch_key(instance: &str) -> String {
     format!("launch:{}", instance.to_lowercase())
 }
 
-/// Says the plan, then runs it unless it's blocked.
+/// Says the plan, then runs it unless it's blocked. With `pack`, records
+/// that pack version too, even when no mod changes.
 fn change(
     target: &mut Target,
     index: &Index,
     plan: &Plan,
+    pack: Option<&PackVersion>,
     say: Say,
     on: OnEvent,
 ) -> Result<String, String> {
@@ -47,13 +50,17 @@ fn change(
         let blockers: Vec<String> = plan.blockers.iter().map(text::blocker).collect();
         return Err(blockers.join("\n"));
     }
-    if plan.steps.is_empty() {
+    if plan.steps.is_empty() && pack.is_none() {
         return Ok(t!("tasks.nothing").to_string());
     }
     for step in &plan.steps {
         say(text::step(step), false);
     }
-    target.run(index, plan, on).map_err(err)?;
+    match pack {
+        Some(pack) => target.run_pack(index, plan, pack, on),
+        None => target.run(index, plan, on),
+    }
+    .map_err(err)?;
     Ok(t!("plan.done", name = target.instance.name).to_string())
 }
 
@@ -72,7 +79,7 @@ pub fn install(tasks: &Entity<Tasks>, instance: String, id: String, cx: &mut App
                 let index = index(&on)?;
                 let wants = mods::wants(std::slice::from_ref(&id));
                 let plan = target.plan_install(&index, &wants, &Choices::default());
-                let done = change(&mut target, &index, &plan, say, &on)?;
+                let done = change(&mut target, &index, &plan, None, say, &on)?;
                 if stats && !plan.steps.is_empty() {
                     telemetry::post("mod_installed", &[("mod", &id)]);
                 }
@@ -96,7 +103,7 @@ pub fn remove(tasks: &Entity<Tasks>, instance: String, id: String, cx: &mut App)
                 let mut target = mods::target(Some(&instance), true, &on).map_err(err)?;
                 let index = index(&on)?;
                 let plan = target.plan_remove(&index, &[id]);
-                change(&mut target, &index, &plan, say, &on)
+                change(&mut target, &index, &plan, None, say, &on)
             },
             cx,
         )
@@ -121,7 +128,7 @@ pub fn update(tasks: &Entity<Tasks>, instance: String, ids: Vec<String>, cx: &mu
                 let mut target = mods::target(Some(&instance), true, &on).map_err(err)?;
                 let index = index(&on)?;
                 let plan = target.plan_update(&index, &ids);
-                change(&mut target, &index, &plan, say, &on)
+                change(&mut target, &index, &plan, None, say, &on)
             },
             cx,
         )
@@ -236,4 +243,116 @@ pub fn activate(tasks: &Entity<Tasks>, name: String, cx: &mut App) {
             cx,
         )
     });
+}
+
+/// `base`, or `base 2`, `base 3`… when that instance exists.
+fn free_name(base: &str) -> Result<String, String> {
+    let listed = instances::list().map_err(err)?;
+    let taken = |n: &str| listed.instances.iter().any(|i| names::same(&i.name, n));
+    Ok((1..)
+        .map(|i| match i {
+            1 => base.to_string(),
+            i => format!("{base} {i}"),
+        })
+        .find(|n| !taken(n))
+        .expect("some name is free"))
+}
+
+/// What making an instance from the pack `id` at `version` installs.
+pub fn plan_new_pack(id: &str, version: &str) -> Result<(Plan, Index), String> {
+    let index = index(&|_| {})?;
+    let (_, v) = packs::find(&index, id, Some(version)).map_err(err)?;
+    let plan = packs::plan_new(&index, v, &|_| {}).map_err(err)?;
+    Ok((plan, index))
+}
+
+/// Makes a new instance, named after the pack, from `id` at `version`.
+pub fn install_pack(
+    tasks: &Entity<Tasks>,
+    id: String,
+    version: String,
+    name: String,
+    cx: &mut App,
+) {
+    let title = t!("tasks.pack_install", name = name).to_string();
+    tasks.update(cx, |tasks, cx| {
+        tasks.run(
+            title,
+            String::new(),
+            true,
+            move |say| {
+                let on = events(say);
+                let index = index(&on)?;
+                let (_, v) = packs::find(&index, &id, Some(&version)).map_err(err)?;
+                for step in &packs::plan_new(&index, v, &on).map_err(err)?.steps {
+                    say(text::step(step), false);
+                }
+                let name = free_name(&name)?;
+                match packs::install_new(&index, v, &name, &on) {
+                    Ok(name) => Ok(t!("pack.installed", name = name).to_string()),
+                    Err(e) => Err(format!(
+                        "{}
+{}",
+                        err(e),
+                        t!("tasks.pack_finish", name = name)
+                    )),
+                }
+            },
+            cx,
+        )
+    });
+}
+
+/// The plan that moves `instance` to its pack's newest version.
+pub fn plan_pack_update(instance: &str) -> Result<(Plan, Index), String> {
+    let target = mods::target(Some(instance), false, &|_| {}).map_err(err)?;
+    let index = index(&|_| {})?;
+    let v = packs::for_update(&target, &index, None).map_err(err)?;
+    Ok((target.plan_pack(&index, v), index))
+}
+
+/// Moves `instance` to `version` of its pack.
+pub fn update_pack(tasks: &Entity<Tasks>, instance: String, version: String, cx: &mut App) {
+    let title = t!("tasks.pack_update", name = instance, version = version).to_string();
+    let key = mods_key(&instance);
+    tasks.update(cx, |tasks, cx| {
+        tasks.run(
+            title,
+            key,
+            true,
+            move |say| {
+                let on = events(say);
+                let mut target = mods::target(Some(&instance), true, &on).map_err(err)?;
+                let index = index(&on)?;
+                let v = packs::for_update(&target, &index, Some(&version)).map_err(err)?;
+                let plan = target.plan_pack(&index, v);
+                change(&mut target, &index, &plan, Some(v), say, &on)
+            },
+            cx,
+        )
+    });
+}
+
+/// Where a pack instance stands against its pack.
+pub struct PackStatus {
+    pub name: String,
+    pub newest: String,
+    /// Moving to `newest` changes something, or finishes a failed install.
+    pub pending: bool,
+}
+
+/// `None` for an instance not made from a pack.
+pub fn pack_status(instance: &str) -> Result<Option<PackStatus>, String> {
+    let target = mods::target(Some(instance), false, &|_| {}).map_err(err)?;
+    let Some(current) = target.instance.file.pack.clone() else {
+        return Ok(None);
+    };
+    let index = index(&|_| {})?;
+    let v = packs::for_update(&target, &index, None).map_err(err)?;
+    let plan = target.plan_pack(&index, v);
+    Ok(Some(PackStatus {
+        name: v.authored.name.clone(),
+        newest: v.authored.version.clone(),
+        pending: !plan.steps.is_empty() || current.version != v.authored.version,
+    }))
 }

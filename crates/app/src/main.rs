@@ -23,6 +23,7 @@ mod first_run;
 mod images;
 mod instances;
 mod prefs;
+mod preview;
 mod settings_page;
 mod tasks;
 mod telemetry;

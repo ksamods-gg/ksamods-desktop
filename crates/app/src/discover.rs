@@ -16,6 +16,7 @@ use gpui_kit::component::empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitl
 use gpui_kit::component::list::{List, ListDelegate, ListEvent, ListItem, ListState};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::skeleton::Skeleton;
+use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{
@@ -24,7 +25,10 @@ use gpui_kit::component::{
 use gpui_kit::*;
 use ksamods_ops::ksamods_core::channel::{self, Channel};
 use ksamods_ops::ksamods_core::compat::{self, Compat};
-use ksamods_ops::ksamods_core::model::{Authored, ContentType, Image, Index, Listing, Release};
+use ksamods_ops::ksamods_core::model::{
+    Authored, ContentType, Image, Index, Listing, Pack, PackVersion, Release,
+};
+use ksamods_ops::ksamods_core::resolve;
 use ksamods_ops::ksamods_core::search;
 use ksamods_ops::ksamods_index::{MAX_AGE, Policy};
 use ksamods_ops::{env, size_text};
@@ -32,7 +36,7 @@ use rust_i18n::t;
 
 use crate::images::{Images, Slot};
 use crate::tasks::{Finished, Tasks};
-use crate::{actions, prefs};
+use crate::{actions, prefs, preview};
 
 /// What the page needs from disk and the network, loaded off the UI thread.
 struct Data {
@@ -376,6 +380,8 @@ pub struct Discover {
     page: Option<Page>,
     images: Entity<Images>,
     tasks: Entity<Tasks>,
+    /// The packs view instead of the mods list.
+    packs: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -425,6 +431,7 @@ impl Discover {
             list,
             status: Status::Loading,
             page: None,
+            packs: false,
             images,
             tasks,
             _subscriptions: subscriptions,
@@ -584,6 +591,52 @@ impl Discover {
             )),
             _ => None,
         };
+        let packs = self.packs;
+        let filters = (!packs).then(|| {
+            h_flex()
+                .gap_4()
+                .child(
+                    Checkbox::new("hide-installed")
+                        .label(t!("discover.hide_installed").to_string())
+                        .checked(hide_installed)
+                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                            let checked = *checked;
+                            this.update_mods(cx, |m| m.hide_installed = checked);
+                        })),
+                )
+                .child(
+                    Checkbox::new("hide-incompatible")
+                        .label(t!("discover.hide_incompatible").to_string())
+                        .checked(hide_incompatible)
+                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                            let checked = *checked;
+                            this.update_mods(cx, |m| m.hide_incompatible = checked);
+                        })),
+                )
+        });
+        let views = (!packs).then(|| {
+            h_flex()
+                .child(view(
+                    "view-list",
+                    IconName::LayoutList,
+                    t!("discover.view_list").to_string(),
+                    false,
+                ))
+                .child(view(
+                    "view-grid",
+                    IconName::LayoutGrid,
+                    t!("discover.view_grid").to_string(),
+                    true,
+                ))
+        });
+        let body = if packs {
+            self.render_packs(cx)
+        } else {
+            List::new(&self.list)
+                .search_placeholder(t!("discover.search").to_string())
+                .flex_1()
+                .into_any_element()
+        };
         v_flex()
             .size_full()
             .gap_3()
@@ -591,41 +644,21 @@ impl Discover {
             .children(alert)
             .child(
                 h_flex()
-                    .gap_4()
+                    .gap_6()
                     .child(
-                        Checkbox::new("hide-installed")
-                            .label(t!("discover.hide_installed").to_string())
-                            .checked(hide_installed)
-                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                let checked = *checked;
-                                this.update_mods(cx, |m| m.hide_installed = checked);
+                        TabBar::new("discover-tabs")
+                            .underline()
+                            .selected_index(packs as usize)
+                            .child(Tab::new().label(t!("discover.tab_mods").to_string()))
+                            .child(Tab::new().label(t!("discover.tab_packs").to_string()))
+                            .on_click(cx.listener(|this, ix: &usize, _, cx| {
+                                this.packs = *ix == 1;
+                                cx.notify();
                             })),
                     )
-                    .child(
-                        Checkbox::new("hide-incompatible")
-                            .label(t!("discover.hide_incompatible").to_string())
-                            .checked(hide_incompatible)
-                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                let checked = *checked;
-                                this.update_mods(cx, |m| m.hide_incompatible = checked);
-                            })),
-                    )
+                    .children(filters)
                     .child(div().flex_1())
-                    .child(
-                        h_flex()
-                            .child(view(
-                                "view-list",
-                                IconName::LayoutList,
-                                t!("discover.view_list").to_string(),
-                                false,
-                            ))
-                            .child(view(
-                                "view-grid",
-                                IconName::LayoutGrid,
-                                t!("discover.view_grid").to_string(),
-                                true,
-                            )),
-                    )
+                    .children(views)
                     .child(
                         Button::new("reload")
                             .icon(IconName::RefreshCw)
@@ -636,11 +669,122 @@ impl Discover {
                             .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
                     ),
             )
-            .child(
-                List::new(&self.list)
-                    .search_placeholder(t!("discover.search").to_string())
-                    .flex_1(),
-            )
+            .child(body)
+    }
+
+    /// The packs in the index, newest version each. Few enough for a plain
+    /// column; a pack becomes a new instance.
+    fn render_packs(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(data) = self.data(cx) else {
+            return Skeleton::new().h(px(120.)).w_full().into_any_element();
+        };
+        let theme = cx.theme().clone();
+        let packs: Vec<(&Pack, &PackVersion)> = data
+            .index
+            .packs
+            .iter()
+            .filter(|p| !p.is_delisted())
+            .filter_map(|p| Some((p, p.newest()?)))
+            .collect();
+        if packs.is_empty() {
+            return Empty::new()
+                .header(
+                    EmptyHeader::new().title(EmptyTitle::new().child(t!("pack.none").to_string())),
+                )
+                .into_any_element();
+        }
+        let cards = packs.into_iter().enumerate().map(|(i, (pack, v))| {
+            let a = &v.authored;
+            let newer = resolve::newer_members(&data.index, v);
+            let members = a
+                .mods
+                .iter()
+                .map(|m| {
+                    data.index
+                        .listing(&m.id)
+                        .map_or(m.id.clone(), |l| l.name().to_string())
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let make = {
+                let (id, version, name) = (pack.id.clone(), a.version.clone(), a.name.clone());
+                let tasks = self.tasks.clone();
+                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                    let words = preview::Words {
+                        title: t!("discover.pack_title", name = name).to_string(),
+                        ok: t!("discover.pack_ok").to_string(),
+                        nothing: None,
+                    };
+                    let plan = {
+                        let (id, version) = (id.clone(), version.clone());
+                        move || actions::plan_new_pack(&id, &version)
+                    };
+                    let (tasks, id, version, name) =
+                        (tasks.clone(), id.clone(), version.clone(), name.clone());
+                    preview::show(window, cx, words, plan, move |cx| {
+                        actions::install_pack(&tasks, id.clone(), version.clone(), name.clone(), cx)
+                    });
+                }
+            };
+            v_flex()
+                .gap_2()
+                .p_4()
+                .border_1()
+                .border_color(theme.border)
+                .rounded_lg()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_lg()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(a.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(theme.muted_foreground)
+                                .child(a.version.clone()),
+                        )
+                        .child(div().flex_1())
+                        .child(
+                            Button::new(("make-instance", i))
+                                .icon(IconName::Plus)
+                                .label(t!("discover.pack_ok").to_string())
+                                .primary()
+                                .small()
+                                .on_click(make),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(t!("discover.by", authors = a.authors.join(", ")).to_string()),
+                )
+                .child(div().child(a.summary.clone()))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(t!("discover.pack_mods", list = members).to_string()),
+                )
+                .children((newer > 0).then(|| {
+                    h_flex().child(
+                        Tag::warning().small().child(
+                            t!("pack.newer", count = newer, total = a.mods.len()).to_string(),
+                        ),
+                    )
+                }))
+        });
+        v_flex()
+            .id("packs")
+            .flex_1()
+            .gap_3()
+            .children(cards)
+            .overflow_y_scrollbar()
+            .into_any_element()
     }
 
     fn render_page(&mut self, page: &Page, cx: &mut Context<Self>) -> AnyElement {

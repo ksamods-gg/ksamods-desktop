@@ -11,26 +11,21 @@ use gpui_kit::component::description_list::DescriptionList;
 use gpui_kit::component::empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::list::ListItem;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tag::Tag;
-use gpui_kit::component::{
-    ActiveTheme, Disableable, Selectable, Sizable, WindowExt, h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme, Disableable, Selectable, Sizable, h_flex, v_flex};
 use gpui_kit::*;
 use ksamods_ops::instances::{self, Listed};
-use ksamods_ops::ksamods_core::model::Index;
 use ksamods_ops::ksamods_core::resolve::{Note, Plan, Step};
 use ksamods_ops::ksamods_game::logs;
 use ksamods_ops::ksamods_store::instance::Instance;
 use ksamods_ops::mods::Flag;
-use ksamods_ops::{size_text, text};
 use rust_i18n::t;
 
-use crate::actions;
 use crate::tasks::{Finished, Tasks};
+use crate::{actions, preview};
 
 /// The last lines of a log worth showing.
 const LOG_LINES: usize = 400;
@@ -80,6 +75,7 @@ struct Updates {
     newer: HashMap<String, String>,
     /// Pinned mods with a newer release, and that release.
     pinned: HashMap<String, String>,
+    pack: Option<actions::PackStatus>,
 }
 
 impl Updates {
@@ -109,29 +105,9 @@ impl Updates {
             instance,
             newer,
             pinned,
+            pack: None,
         }
     }
-}
-
-/// A plan as lines for the preview: (text, is a note), and the download size.
-fn plan_lines(plan: &Plan, index: &Index) -> (Vec<(String, bool)>, u64) {
-    let mut download = 0;
-    let mut lines: Vec<(String, bool)> = plan
-        .steps
-        .iter()
-        .map(|step| {
-            if let Step::Install { id, version, .. } = step
-                && let Some(r) = index
-                    .listing(id)
-                    .and_then(|l| l.releases.iter().find(|r| r.version == *version))
-            {
-                download += r.download.size;
-            }
-            (text::step(step), false)
-        })
-        .collect();
-    lines.extend(plan.notes.iter().map(|n| (text::note(n), true)));
-    (lines, download)
 }
 
 pub struct Instances {
@@ -218,15 +194,26 @@ impl Instances {
         };
         let task = cx.background_spawn({
             let instance = instance.clone();
-            async move { actions::plan_update(&instance, &[]) }
+            async move {
+                let mods = actions::plan_update(&instance, &[]);
+                (mods, actions::pack_status(&instance))
+            }
         });
         cx.spawn(async move |this, cx| {
-            let result = task.await;
+            let (mods, pack) = task.await;
             let _ = this.update(cx, |this, cx| {
-                match result {
+                // Not worth a toast: the page just shows no updates.
+                match mods {
                     Ok((plan, _)) => this.updates = Some(Updates::of(instance, &plan)),
-                    // Not worth a toast: the list just shows no updates.
                     Err(error) => tracing::warn!(%error, "couldn't check for updates"),
+                }
+                match pack {
+                    Ok(pack) => {
+                        if let Some(u) = &mut this.updates {
+                            u.pack = pack;
+                        }
+                    }
+                    Err(error) => tracing::warn!(%error, "couldn't check the pack"),
                 }
                 cx.notify();
             });
@@ -240,59 +227,43 @@ impl Instances {
         let Some(instance) = self.selected.clone() else {
             return;
         };
-        let task = cx.background_spawn({
+        let words = preview::Words {
+            title: t!("instances.update_title", name = instance).to_string(),
+            ok: t!("instances.update_ok").to_string(),
+            nothing: Some(t!("plan.nothing_to_update").to_string()),
+        };
+        let tasks = self.tasks.clone();
+        let plan = {
             let (instance, ids) = (instance.clone(), ids.clone());
-            async move { actions::plan_update(&instance, &ids) }
+            move || actions::plan_update(&instance, &ids)
+        };
+        preview::show(window, cx, words, plan, move |cx| {
+            actions::update(&tasks, instance.clone(), ids.clone(), cx)
         });
-        cx.spawn_in(window, async move |this, cx| {
-            let result = task.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                let (plan, index) = match result {
-                    Ok(found) => found,
-                    Err(e) => return window.push_notification(Notification::error(e), cx),
-                };
-                if !plan.can_run() {
-                    let blockers: Vec<String> = plan.blockers.iter().map(text::blocker).collect();
-                    return window.push_notification(Notification::error(blockers.join("\n")), cx);
-                }
-                if plan.steps.is_empty() {
-                    let done = t!("plan.nothing_to_update").to_string();
-                    return window.push_notification(Notification::success(done), cx);
-                }
-                let (lines, download) = plan_lines(&plan, &index);
-                let tasks = this.tasks.clone();
-                window.open_alert_dialog(cx, move |alert, _, cx| {
-                    let (muted, fg) = (cx.theme().muted_foreground, cx.theme().foreground);
-                    let body = v_flex()
-                        .id("update-plan")
-                        .max_h(px(320.))
-                        .gap_1()
-                        .children(lines.iter().map(|(line, note)| {
-                            div()
-                                .text_sm()
-                                .text_color(if *note { muted } else { fg })
-                                .child(line.clone())
-                        }))
-                        .children((download > 0).then(|| {
-                            div().pt_2().text_sm().text_color(muted).child(
-                                t!("plan.download_size", size = size_text(download)).to_string(),
-                            )
-                        }))
-                        .overflow_y_scrollbar();
-                    let (tasks, instance, ids) = (tasks.clone(), instance.clone(), ids.clone());
-                    alert
-                        .title(t!("instances.update_title", name = instance).to_string())
-                        .description(body)
-                        .show_cancel(true)
-                        .ok_text(t!("instances.update_ok").to_string())
-                        .on_ok(move |_, _, cx| {
-                            actions::update(&tasks, instance.clone(), ids.clone(), cx);
-                            true
-                        })
-                });
-            });
-        })
-        .detach();
+    }
+
+    fn preview_pack_update(
+        &mut self,
+        version: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(instance) = self.selected.clone() else {
+            return;
+        };
+        let words = preview::Words {
+            title: t!("tasks.pack_update", name = instance, version = version).to_string(),
+            ok: t!("instances.pack_update_ok").to_string(),
+            nothing: None,
+        };
+        let tasks = self.tasks.clone();
+        let plan = {
+            let instance = instance.clone();
+            move || actions::plan_pack_update(&instance)
+        };
+        preview::show(window, cx, words, plan, move |cx| {
+            actions::update_pack(&tasks, instance.clone(), version.clone(), cx)
+        });
     }
 
     fn selected(&self) -> Option<&Instance> {
@@ -446,6 +417,20 @@ impl Instances {
                 inst.file.mods.len().to_string(),
                 1,
             );
+        let pack_name = self
+            .updates
+            .as_ref()
+            .filter(|u| u.instance == name)
+            .and_then(|u| u.pack.as_ref())
+            .map(|p| p.name.clone());
+        let facts = match &inst.file.pack {
+            Some(pack) => facts.item(
+                t!("instances.pack").to_string(),
+                format!("{} {}", pack_name.unwrap_or(pack.id.clone()), pack.version),
+                2,
+            ),
+            None => facts,
+        };
 
         let header = h_flex()
             .gap_3()
@@ -538,36 +523,67 @@ impl Instances {
         changing: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if inst.file.mods.is_empty() {
-            return Empty::new()
-                .header(
-                    EmptyHeader::new()
-                        .title(EmptyTitle::new().child(t!("instances.no_mods").to_string()))
-                        .description(
-                            EmptyDescription::new().child(t!("instances.no_mods_hint").to_string()),
-                        ),
-                )
-                .into_any_element();
-        }
         let theme = cx.theme().clone();
         let empty = (HashMap::new(), HashMap::new());
-        let (newer, pinned_newer) = match &self.updates {
-            Some(u) if u.instance == inst.name => (&u.newer, &u.pinned),
-            _ => (&empty.0, &empty.1),
+        let updates = self.updates.as_ref().filter(|u| u.instance == inst.name);
+        let (newer, pinned_newer) = match updates {
+            Some(u) => (&u.newer, &u.pinned),
+            None => (&empty.0, &empty.1),
         };
         let update_all = (!newer.is_empty()).then(|| {
-            h_flex().pb_2().child(
-                Button::new("update-all")
+            Button::new("update-all")
+                .icon(IconName::ArrowUp)
+                .label(t!("instances.update_all", count = newer.len()).to_string())
+                .outline()
+                .small()
+                .disabled(changing)
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.preview_update(Vec::new(), window, cx)),
+                )
+        });
+        let current = inst.file.pack.as_ref().map(|p| p.version.clone());
+        let update_pack = updates
+            .and_then(|u| u.pack.as_ref())
+            .filter(|p| p.pending)
+            .map(|p| {
+                let label = if current.as_deref() == Some(p.newest.as_str()) {
+                    t!("instances.pack_finish").to_string()
+                } else {
+                    t!("instances.pack_update", version = p.newest).to_string()
+                };
+                let version = p.newest.clone();
+                Button::new("update-pack")
                     .icon(IconName::ArrowUp)
-                    .label(t!("instances.update_all", count = newer.len()).to_string())
+                    .label(label)
                     .outline()
                     .small()
                     .disabled(changing)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.preview_update(Vec::new(), window, cx)
-                    })),
-            )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.preview_pack_update(version.clone(), window, cx)
+                    }))
+            });
+        let toolbar = (update_all.is_some() || update_pack.is_some()).then(|| {
+            h_flex()
+                .pb_2()
+                .gap_2()
+                .children(update_pack)
+                .children(update_all)
         });
+        if inst.file.mods.is_empty() {
+            return v_flex()
+                .children(toolbar)
+                .child(
+                    Empty::new().header(
+                        EmptyHeader::new()
+                            .title(EmptyTitle::new().child(t!("instances.no_mods").to_string()))
+                            .description(
+                                EmptyDescription::new()
+                                    .child(t!("instances.no_mods_hint").to_string()),
+                            ),
+                    ),
+                )
+                .into_any_element();
+        }
         let rows = inst.file.mods.iter().enumerate().map(|(i, (id, m))| {
             let instance = inst.name.clone();
             let newer = newer.get(&id.to_lowercase()).cloned();
@@ -679,7 +695,7 @@ impl Instances {
         v_flex()
             .id("mods")
             .size_full()
-            .children(update_all)
+            .children(toolbar)
             .children(rows)
             .overflow_y_scrollbar()
             .into_any_element()
