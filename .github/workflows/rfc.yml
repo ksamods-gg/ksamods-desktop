@@ -1,0 +1,43 @@
+name: rfc
+
+on:
+  pull_request:
+    # ready_for_review is not in the default set, and it is the one moment
+    # the Draft-status rule below exists to catch.
+    types: [opened, synchronize, reopened, ready_for_review]
+  # Reviews arrive after the last push, so the approval count has to re-run when one is submitted or dismissed.
+  pull_request_review:
+    types: [submitted, dismissed]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  rfc-metadata:
+    name: rfc-metadata
+    if: github.event_name != 'pull_request_review'
+    # A fixed image, so a change of the latest label does not change the job.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 tools/check_rfc_metadata.py
+        env:
+          PR_IS_DRAFT: ${{ github.event.pull_request.draft }}
+
+  rfc-approvals:
+    name: rfc-approvals
+    if: github.event_name != 'push'
+    # A fixed image, so a change of the latest label does not change the job.
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 tools/check_rfc_approvals.py
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_IS_DRAFT: ${{ github.event.pull_request.draft }}
