@@ -38,11 +38,11 @@ pub fn create(dir: &Path, instance_dir: &Path, reason: &str, keep: usize) -> Res
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    // Two in the same second get the next free second.
-    let (created_at, path) = (now..)
-        .map(|s| (s, dir.join(format!("{s}-{reason}.zip"))))
-        .find(|(_, p)| !p.exists())
-        .expect("some second is free");
+    // Always later than every existing backup, so newest-first order (and
+    // what gets trimmed) never depends on how the folder lists ties.
+    let newest = list(dir)?.first().map_or(0, |b| b.created_at + 1);
+    let created_at = now.max(newest);
+    let path = dir.join(format!("{created_at}-{reason}.zip"));
     let tmp = path.with_extension("zip.tmp");
     let written = write_zip(&tmp, instance_dir).and_then(|()| fs::rename(&tmp, &path));
     if let Err(e) = written {

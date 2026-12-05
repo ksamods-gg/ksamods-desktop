@@ -14,6 +14,8 @@ All notable changes to ksamods-desktop. Versions follow [SemVer](https://semver.
   (`ksamods settings set backups-keep <n>` to change). Restore or delete them from the new Backups
   tab, or with `ksamods backup list | create | restore | delete`. A restore puts saves and vehicles
   back and reinstalls the backed-up mods; it makes a backup of the current state first.
+  Two backups made within the same second are kept in the right order, so trimming old backups
+  never removes the newest one.
 
 ### Changed
 - The instance log is easier to read: a fixed-width font, wrapped lines, and the time, level and
