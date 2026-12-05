@@ -44,4 +44,8 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           draft: true
-          files: target/release/ksamods-desktop_*
+          # The DMG is named after the product name (ksamods), the rest
+          # after the main binary (ksamods-desktop).
+          files: |
+            target/release/ksamods-desktop_*
+            target/release/ksamods_*.dmg
