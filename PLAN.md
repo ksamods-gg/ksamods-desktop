@@ -179,7 +179,6 @@ M2 status (2026-12-05), not ticked yet:
 - [ ] Export / import a mod list
 - [ ] Installers: MSI or NSIS on Windows, AppImage or .deb on Linux (cargo-packager or WiX; check what the current cargo-packager supports before choosing). The installer registers `ksamods://` and creates the Start menu and uninstall entries
 - [ ] Self-update from GitHub releases: download the new installer, check its sha256, and run it. Keep the previous installer in the config dir as the rollback
-- [ ] Code signing for Windows with Azure Artifact Signing (Basic, around $10/month). The account `ksamods` exists (resource group `ksamods.gg`, Poland Central, endpoint `https://plc.codesigning.azure.net/`). Still to do: identity validation, then a certificate profile. Sign the installer and the exes in CI
  
 ### M7 — Bring in existing setups
 - [ ] Import the game's shared profile into a new instance (copies the mods; load order and enabled state preserved)
@@ -224,7 +223,7 @@ M2 status (2026-12-05), not ticked yet:
 - Analytics: self-hosted Umami at `insights.ksamods.gg`, opt-in, custom events only.
 - Crash reports: also sent to Umami, as `crash` events; backtraces stay local.
 - Consent: asked on the first-run screen, with two separate checkboxes, both off.
-- Code signing: Azure Trusted Signing.
+- Code signing: none (dropped 2026-12-05); releases ship unsigned.
 - Discover: list rows first, with a toggle to a card grid.
 - Theme: follows the OS, with an override setting.
 - Playtime: process time, with the game log as fallback.
