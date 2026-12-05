@@ -150,12 +150,12 @@ M2 status (2026-12-05), ticked by the owner:
 - Instances live in `<library>/instances/<name>` with `instance.toml` (format 1). Every change takes the library lock. A library inside the game's profile folder is refused.
  
 ### M3 — Install, resolve, remove
-- [ ] Dependency resolver in `core`, using the kinds in RFC 0031: `required`, `optional`, `recommends` (pre-selected but can be deselected), `suggests`, `conflict` (with optional bounds), and `any_of`. Game-build compatibility per RFC 0017 (warn; only "incompatible" blocks)
-- [ ] Download with sha256 verification (`download.sha256`; fall back to `download.mirrors`); shared store; link into the instance (see Data layout)
-- [ ] `install`, `remove`, `enable`, `disable`, `pin`, `unpin`
-- [ ] Conflict handling: stop, explain, offer to remove the mod that conflicts
+- [x] Dependency resolver in `core`, using the kinds in RFC 0031: `required`, `optional`, `recommends` (pre-selected but can be deselected), `suggests`, `conflict` (with optional bounds), and `any_of`. Game-build compatibility per RFC 0017 (warn; only "incompatible" blocks)
+- [x] Download with sha256 verification (`download.sha256`; fall back to `download.mirrors`); shared store; link into the instance (see Data layout)
+- [x] `install`, `remove`, `enable`, `disable`, `pin`, `unpin`
+- [x] Conflict handling: stop, explain, offer to remove the mod that conflicts
 
-M3 status (2026-12-05), not ticked yet:
+M3 status (2026-12-05), ticked by the owner:
 - New crates, approved by the owner: `sha2` and `zip` (deflate and deflate64 only).
 - Resolver (`core::resolve`): `required` and `recommends` come along (`--without` drops a recommendation), `optional` and `suggests` are listed and added with `--with`, `any_of` is met by any member already there or else its first listed member. Conflicts honour their bounds. Compatibility follows RFC 0091, which replaced 0017's table: `game_max` blocks too, and only "unknown" just warns. Yanked and gone (RFC 0078) releases are skipped unless asked for by version. It's greedy with no backtracking: bounds are checked once more at the end, and a clash is reported, not worked around.
 - Downloads try the platform archive (RFC 0112), then `download.url`, then each mirror, keep the first whose sha256 matches, and run in parallel. Archives unpack into `store/<id>/<version>-<sha12>/`, which a second instance reuses without downloading.
