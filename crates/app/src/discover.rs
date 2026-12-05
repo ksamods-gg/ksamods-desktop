@@ -30,9 +30,9 @@ use ksamods_ops::ksamods_index::{MAX_AGE, Policy};
 use ksamods_ops::{env, size_text};
 use rust_i18n::t;
 
-use crate::actions;
 use crate::images::{Images, Slot};
 use crate::tasks::{Finished, Tasks};
+use crate::{actions, prefs};
 
 /// What the page needs from disk and the network, loaded off the UI thread.
 struct Data {
@@ -395,7 +395,7 @@ impl Discover {
             visible: Vec::new(),
             selected: None,
             images: images.clone(),
-            grid: false,
+            grid: prefs::get(cx).discover_grid,
             columns: 1,
             discover: cx.weak_entity(),
         };
@@ -564,6 +564,11 @@ impl Discover {
                 .tooltip(tip)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.update_mods(cx, |m| m.grid = on);
+                    // Not worth a toast: the view still switches, it just
+                    // isn't remembered (Settings shows a broken file).
+                    if let Err(error) = prefs::update(cx, |s| s.discover_grid = on) {
+                        tracing::warn!(%error, "couldn't save the Discover view");
+                    }
                 }))
         };
         let alert = match &self.status {

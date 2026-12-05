@@ -32,6 +32,9 @@ pub struct Settings {
     /// The app's first-run screen has been through.
     #[serde(default)]
     pub setup_done: bool,
+    /// Discover shows cards instead of rows.
+    #[serde(default)]
+    pub discover_grid: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
