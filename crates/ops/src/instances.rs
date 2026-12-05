@@ -2,7 +2,7 @@
 
 use ksamods_core::names;
 use ksamods_store::instance::Instance;
-use ksamods_store::library::Broken;
+use ksamods_store::library::{Broken, Library, LibraryLock};
 
 use crate::{Error, env};
 
@@ -33,10 +33,25 @@ pub fn list() -> Result<Listed, Error> {
 
 /// Creates an instance. The first one becomes active; returns whether it did.
 pub fn create(name: &str) -> Result<(Instance, bool), Error> {
+    made(|library, lock| Ok(library.create(lock, name)?))
+}
+
+/// A new instance from the game's own profile (M7); see
+/// [`Library::import_profile`](ksamods_store::library::Library::import_profile).
+pub fn import_profile(name: &str) -> Result<(Instance, bool), Error> {
+    let profile = ksamods_game::shared_profile_dir()
+        .filter(|p| p.is_dir())
+        .ok_or(Error::NoProfile)?;
+    made(|library, lock| Ok(library.import_profile(lock, name, &profile)?))
+}
+
+fn made(
+    make: impl FnOnce(&Library, &LibraryLock) -> Result<Instance, Error>,
+) -> Result<(Instance, bool), Error> {
     let (mut settings, path) = env::load_settings()?;
     let library = env::library(&settings)?;
     let lock = library.lock()?;
-    let instance = library.create(&lock, name)?;
+    let instance = make(&library, &lock)?;
     let activated = settings.active_instance.is_none();
     if activated {
         settings.active_instance = Some(instance.name.clone());

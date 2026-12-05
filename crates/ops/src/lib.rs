@@ -3,6 +3,7 @@
 //! here prints; results, [`Error`]s and progress [`Event`]s carry data, and
 //! [`text`] words them the same way for both front ends.
 
+pub mod adopt;
 pub mod app_update;
 pub mod env;
 pub mod instances;
@@ -34,6 +35,8 @@ pub enum Error {
     NotInstalled(String),
     #[error("no game install found")]
     NoGame,
+    #[error("the game's profile folder doesn't exist")]
+    NoProfile,
     /// Some downloads or unpacks failed; nothing was installed.
     #[error("{} download(s) failed", .0.len())]
     Fetch(Vec<FetchError>),

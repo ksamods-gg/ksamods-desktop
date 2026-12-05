@@ -24,6 +24,16 @@ struct Entry {
     enabled: bool,
 }
 
+/// Each entry's id and enabled state, in load order; empty when the file is
+/// missing or unreadable.
+pub fn entries(path: &Path) -> Vec<(String, bool)> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| toml::from_str::<Manifest>(&text).ok())
+        .map(|m| m.mods.into_iter().map(|e| (e.id, e.enabled)).collect())
+        .unwrap_or_default()
+}
+
 /// Sets `enabled` for each managed mod (appending new ones at the end) and
 /// drops the entries in `removed`. A missing file starts from `seed`, the
 /// game's `Content/manifest.toml`, so `Core` stays first in the load order;

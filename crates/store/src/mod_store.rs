@@ -173,13 +173,14 @@ pub fn link_dir(target: &Path, link: &Path) -> io::Result<()> {
     }
 }
 
-/// A private copy, for when a link can't be made.
+/// A private copy, for when a link can't be made. Follows links, so a linked
+/// folder is copied as a folder.
 pub fn copy_dir(from: &Path, to: &Path) -> io::Result<()> {
     fs::create_dir_all(to)?;
     for entry in fs::read_dir(from)? {
         let entry = entry?;
         let dest = to.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
+        if entry.path().is_dir() {
             copy_dir(&entry.path(), &dest)?;
         } else {
             fs::copy(entry.path(), &dest)?;

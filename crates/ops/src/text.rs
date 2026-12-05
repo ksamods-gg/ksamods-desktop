@@ -98,6 +98,7 @@ pub fn error(error: &Error) -> String {
         Error::NoActiveInstance => t!("instance.none_active").to_string(),
         Error::NotInstalled(id) => t!("plan.b_not_installed", id = id).to_string(),
         Error::NoGame => t!("launch.no_game").to_string(),
+        Error::NoProfile => t!("instance.no_profile").to_string(),
         Error::Fetch(failures) => {
             let mut lines: Vec<String> = failures
                 .iter()

@@ -20,6 +20,7 @@ use gpui_kit::component::{
     ActiveTheme, Disableable, Selectable, Sizable, WindowExt, h_flex, v_flex,
 };
 use gpui_kit::*;
+use ksamods_ops::adopt;
 use ksamods_ops::instances::{self, Listed};
 use ksamods_ops::ksamods_core::resolve::{Note, Plan, Step};
 use ksamods_ops::ksamods_game::logs;
@@ -119,6 +120,8 @@ pub struct Instances {
     tasks: Entity<Tasks>,
     updates: Option<Updates>,
     listed: Option<Listed>,
+    /// Each instance's mod folders ksamods doesn't manage.
+    unmanaged: HashMap<String, Vec<String>>,
     error: Option<String>,
     selected: Option<String>,
     tab: Tab_,
@@ -146,6 +149,7 @@ impl Instances {
             tasks,
             updates: None,
             listed: None,
+            unmanaged: HashMap::new(),
             error: None,
             selected: None,
             tab: Tab_::Mods,
@@ -158,12 +162,22 @@ impl Instances {
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
-        let task = cx.background_spawn(async { instances::list() });
+        let task = cx.background_spawn(async {
+            instances::list().map(|listed| {
+                let unmanaged = listed
+                    .instances
+                    .iter()
+                    .map(|i| (i.name.clone(), adopt::unmanaged(i)))
+                    .collect();
+                (listed, unmanaged)
+            })
+        });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok(listed) => {
+                    Ok((listed, unmanaged)) => {
+                        this.unmanaged = unmanaged;
                         let still_there = this
                             .selected
                             .as_ref()
@@ -436,6 +450,17 @@ impl Instances {
                     .small()
                     .on_click(cx.listener(|this, _, window, cx| this.create(window, cx))),
             )
+            .child(
+                Button::new("import-profile")
+                    .icon(IconName::FileInput)
+                    .label(t!("instances.import_profile").to_string())
+                    .ghost()
+                    .small()
+                    .tooltip(t!("instances.import_profile_hint").to_string())
+                    .on_click(
+                        cx.listener(|this, _, _, cx| actions::import_profile(&this.tasks, cx)),
+                    ),
+            )
     }
 
     fn render_detail(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -651,6 +676,30 @@ impl Instances {
                         this.preview_pack_update(version.clone(), window, cx)
                     }))
             });
+        let unmanaged = self
+            .unmanaged
+            .get(&inst.name)
+            .filter(|u| !u.is_empty())
+            .map(|u| {
+                let instance = inst.name.clone();
+                h_flex()
+                    .pb_2()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(Alert::info(
+                        "unmanaged",
+                        t!("instances.unmanaged", ids = u.join(", ")).to_string(),
+                    )))
+                    .child(
+                        Button::new("adopt")
+                            .label(t!("instances.adopt").to_string())
+                            .outline()
+                            .small()
+                            .disabled(changing)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                actions::adopt(&this.tasks, instance.clone(), cx)
+                            })),
+                    )
+            });
         let toolbar = (update_all.is_some() || update_pack.is_some()).then(|| {
             h_flex()
                 .pb_2()
@@ -660,6 +709,7 @@ impl Instances {
         });
         if inst.file.mods.is_empty() {
             return v_flex()
+                .children(unmanaged)
                 .children(toolbar)
                 .child(
                     Empty::new().header(
@@ -784,6 +834,7 @@ impl Instances {
         v_flex()
             .id("mods")
             .size_full()
+            .children(unmanaged)
             .children(toolbar)
             .children(rows)
             .overflow_y_scrollbar()

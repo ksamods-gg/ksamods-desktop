@@ -331,6 +331,49 @@ impl Library {
         })
     }
 
+    /// A new instance holding a copy of the game's own profile: mods, saves,
+    /// vehicles, settings and the game's `manifest.toml`, so load order and
+    /// enabled state stay as they were. Logs and caches stay behind. The
+    /// mods come in unmanaged; the profile is only read.
+    pub fn import_profile(
+        &self,
+        lock: &LibraryLock,
+        name: &str,
+        profile: &Path,
+    ) -> Result<Instance, Error> {
+        const LEFT_OUT: [&str; 4] = [
+            "Logs",
+            "crashdumps",
+            "PipelineCache.bin",
+            instance::FILE_NAME,
+        ];
+        let instance = self.create(lock, name)?;
+        let copied = (|| {
+            for entry in fs::read_dir(profile).map_err(Error::io(profile))? {
+                let entry = entry.map_err(Error::io(profile))?;
+                let file_name = entry.file_name();
+                if LEFT_OUT
+                    .iter()
+                    .any(|l| names::same(l, &file_name.to_string_lossy()))
+                {
+                    continue;
+                }
+                let (from, to) = (entry.path(), instance.dir.join(&file_name));
+                if from.is_dir() {
+                    mod_store::copy_dir(&from, &to).map_err(Error::io(&to))?;
+                } else {
+                    fs::copy(&from, &to).map_err(Error::io(&to))?;
+                }
+            }
+            Ok(())
+        })();
+        if let Err(error) = copied {
+            let _ = fs::remove_dir_all(&instance.dir);
+            return Err(error);
+        }
+        Ok(instance)
+    }
+
     /// A rename that only changes case is allowed.
     pub fn rename(&self, _lock: &LibraryLock, from: &str, to: &str) -> Result<Instance, Error> {
         names::check(to).map_err(Error::Name)?;
@@ -631,6 +674,41 @@ mod tests {
         }
         drop(lock);
         fs::remove_dir_all(lib.root()).unwrap();
+    }
+
+    #[test]
+    fn imports_the_profile_without_logs_and_caches() {
+        let lib = library("import");
+        let profile = lib
+            .root()
+            .with_file_name(format!("ksamods-prof-{}", std::process::id()));
+        for (path, body) in [
+            ("manifest.toml", "[[mods]]\nid = \"Core\"\nenabled = true\n"),
+            ("mods/A/mod.toml", "name = \"A\""),
+            ("saves/One/meta.toml", "x"),
+            ("Logs/game.log", "x"),
+            ("PipelineCache.bin", "x"),
+        ] {
+            let path = profile.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, body).unwrap();
+        }
+        let lock = lib.lock().unwrap();
+        let inst = lib.import_profile(&lock, "Old", &profile).unwrap();
+        for kept in [
+            "manifest.toml",
+            "mods/A/mod.toml",
+            "saves/One/meta.toml",
+            "instance.toml",
+        ] {
+            assert!(inst.dir.join(kept).is_file(), "{kept}");
+        }
+        assert!(!inst.dir.join("Logs").exists() && !inst.dir.join("PipelineCache.bin").exists());
+        assert!(inst.file.mods.is_empty());
+        assert!(profile.join("mods/A/mod.toml").is_file());
+        drop(lock);
+        fs::remove_dir_all(lib.root()).unwrap();
+        fs::remove_dir_all(&profile).unwrap();
     }
 
     #[test]

@@ -72,6 +72,17 @@ impl Target {
             .map(|v| v.revision)
     }
 
+    /// Saves `instance.toml` and the game's manifest after flag changes.
+    pub(crate) fn save_mods(&self) -> Result<(), Error> {
+        let seed = self.seed();
+        self.library.save_mods(
+            self.lock.as_ref().expect("a target that saves is locked"),
+            &self.instance,
+            seed.as_deref(),
+        )?;
+        Ok(())
+    }
+
     /// The game's `Content/manifest.toml`, which seeds a new instance's manifest.
     fn seed(&self) -> Option<PathBuf> {
         self.game

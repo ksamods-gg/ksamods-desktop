@@ -1,6 +1,7 @@
-//! `instance create | list | rename | delete | activate`.
+//! `instance create | import-profile | list | rename | delete | activate`.
 
 use ksamods_core::names;
+use ksamods_ops::ksamods_store::instance::Instance;
 use rust_i18n::t;
 use serde::Serialize;
 
@@ -8,14 +9,21 @@ use crate::Reported;
 use crate::setup::{self, fail};
 
 pub fn create(name: &str) -> Result<(), Reported> {
-    let (instance, activated) = ksamods_ops::instances::create(name).map_err(setup::ops_failed)?;
+    made(ksamods_ops::instances::create(name), "instance.created")
+}
+
+pub fn import_profile(name: &str) -> Result<(), Reported> {
+    made(
+        ksamods_ops::instances::import_profile(name),
+        "instance.imported",
+    )
+}
+
+fn made(result: Result<(Instance, bool), ksamods_ops::Error>, key: &str) -> Result<(), Reported> {
+    let (instance, activated) = result.map_err(setup::ops_failed)?;
     println!(
         "{}",
-        t!(
-            "instance.created",
-            name = instance.name,
-            dir = instance.dir.display()
-        )
+        t!(key, name = instance.name, dir = instance.dir.display())
     );
     if activated {
         println!("{}", t!("instance.now_active", name = instance.name));

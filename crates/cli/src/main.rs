@@ -99,6 +99,11 @@ enum Command {
         #[arg(long, help = t!("cli.dry_run").to_string())]
         dry_run: bool,
     },
+    #[command(about = t!("cli.adopt").to_string())]
+    Adopt {
+        #[command(flatten)]
+        target: Target,
+    },
     #[command(about = t!("cli.export").to_string())]
     Export {
         file: std::path::PathBuf,
@@ -224,6 +229,8 @@ enum PackAction {
 enum InstanceAction {
     #[command(about = t!("cli.instance_create").to_string())]
     Create { name: String },
+    #[command(about = t!("cli.instance_import_profile").to_string())]
+    ImportProfile { name: String },
     #[command(about = t!("cli.instance_list").to_string())]
     List {
         #[arg(long, help = t!("cli.json").to_string())]
@@ -284,6 +291,7 @@ fn main() -> ExitCode {
         }
         Command::Instance { action } => match action {
             InstanceAction::Create { name } => instance_cmds::create(&name),
+            InstanceAction::ImportProfile { name } => instance_cmds::import_profile(&name),
             InstanceAction::List { json } => instance_cmds::list(json),
             InstanceAction::Rename { from, to } => instance_cmds::rename(&from, &to),
             InstanceAction::Delete { name, yes } => instance_cmds::delete(&name, yes),
@@ -337,6 +345,7 @@ fn main() -> ExitCode {
             target,
             dry_run,
         } => mod_cmds::update(&mods, target.instance.as_deref(), dry_run, cli.offline),
+        Command::Adopt { target } => mod_cmds::adopt(target.instance.as_deref(), cli.offline),
         Command::Export { file, target } => mod_cmds::export(&file, target.instance.as_deref()),
         Command::Import {
             file,

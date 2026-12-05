@@ -5,6 +5,7 @@
 use ksamods_core::model::Index;
 use ksamods_core::resolve::{Choices, Plan, Step};
 use ksamods_index::Policy;
+use ksamods_ops::adopt::Outcome;
 pub use ksamods_ops::mods::Flag;
 use ksamods_ops::{mods, size_text, text};
 use ksamods_store::instance::ModEntry;
@@ -97,6 +98,31 @@ pub fn update(
         return Ok(());
     }
     show_and_run(target, &loaded.index, &plan, dry_run)
+}
+
+/// Adopts the instance's unmanaged mod folders that match an index release.
+pub fn adopt(instance: Option<&str>, offline: bool) -> Result<(), Reported> {
+    let mut target = mods::target(instance, true, &print_event).map_err(ops_failed)?;
+    if ksamods_ops::adopt::unmanaged(&target.instance).is_empty() {
+        println!("{}", t!("adopt.none", name = target.instance.name));
+        return Ok(());
+    }
+    let loaded = ksamods_ops::env::load_index(policy(offline), &print_event).map_err(ops_failed)?;
+    let outcomes =
+        ksamods_ops::adopt::adopt(&mut target, &loaded.index, &print_event).map_err(ops_failed)?;
+    for (folder, outcome) in outcomes {
+        let line = match outcome {
+            Outcome::Adopted { version } => t!("adopt.adopted", id = folder, version = version),
+            Outcome::NotListed => t!("adopt.not_listed", id = folder),
+            Outcome::NoMatch => t!(
+                "adopt.no_match",
+                id = folder,
+                tried = ksamods_ops::adopt::TRIED
+            ),
+        };
+        println!("{line}");
+    }
+    Ok(())
 }
 
 /// Writes the instance's mods, versions and flags to `path`.
@@ -224,6 +250,10 @@ pub fn list(instance: Option<&str>, json: bool) -> Result<(), Reported> {
             serde_json::to_string_pretty(&out).expect("serializes")
         );
         return Ok(());
+    }
+    let unmanaged = ksamods_ops::adopt::unmanaged(&instance);
+    if !unmanaged.is_empty() {
+        println!("{}", t!("mods.unmanaged", ids = unmanaged.join(", ")));
     }
     if mods.is_empty() {
         println!("{}", t!("mods.none", name = instance.name));

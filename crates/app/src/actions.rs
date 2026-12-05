@@ -2,6 +2,7 @@
 //! the CLI.
 
 use gpui_kit::*;
+use ksamods_ops::adopt::{self, Outcome};
 use ksamods_ops::ksamods_core::model::{Index, PackVersion};
 use ksamods_ops::ksamods_core::names;
 use ksamods_ops::ksamods_core::resolve::{Choices, Plan};
@@ -240,6 +241,62 @@ pub fn activate(tasks: &Entity<Tasks>, name: String, cx: &mut App) {
             move |_| {
                 let name = instances::activate(&name).map_err(err)?;
                 Ok(t!("instance.now_active", name = name).to_string())
+            },
+            cx,
+        )
+    });
+}
+
+/// A new instance from a copy of the game's own profile (M7).
+pub fn import_profile(tasks: &Entity<Tasks>, cx: &mut App) {
+    let title = t!("tasks.import_profile").to_string();
+    tasks.update(cx, |tasks, cx| {
+        tasks.run(
+            title,
+            String::new(),
+            true,
+            move |_| {
+                let name = free_name(&t!("instances.profile_name"))?;
+                let (instance, _) = instances::import_profile(&name).map_err(err)?;
+                Ok(t!(
+                    "instance.imported",
+                    name = instance.name,
+                    dir = instance.dir.display()
+                )
+                .to_string())
+            },
+            cx,
+        )
+    });
+}
+
+/// Records the instance's unmanaged mod folders that match a release.
+pub fn adopt(tasks: &Entity<Tasks>, instance: String, cx: &mut App) {
+    let title = t!("tasks.adopt", name = instance).to_string();
+    let key = mods_key(&instance);
+    tasks.update(cx, |tasks, cx| {
+        tasks.run(
+            title,
+            key,
+            true,
+            move |say| {
+                let on = events(say);
+                let mut target = mods::target(Some(&instance), true, &on).map_err(err)?;
+                let index = index(&on)?;
+                let outcomes = adopt::adopt(&mut target, &index, &on).map_err(err)?;
+                let mut adopted = 0;
+                for (id, outcome) in outcomes {
+                    let line = match outcome {
+                        Outcome::Adopted { version } => {
+                            adopted += 1;
+                            t!("adopt.adopted", id = id, version = version)
+                        }
+                        Outcome::NotListed => t!("adopt.not_listed", id = id),
+                        Outcome::NoMatch => t!("adopt.no_match", id = id, tried = adopt::TRIED),
+                    };
+                    say(line.to_string(), false);
+                }
+                Ok(t!("adopt.done", count = adopted).to_string())
             },
             cx,
         )
