@@ -138,12 +138,12 @@ M1 status (2026-12-05), ticked by the owner:
 - Channels: `--channel stable|testing|dev` on `search`; `show` lists the latest release on all three. Yanked releases and versions that aren't SemVer are never "latest". The channel isn't a saved setting yet; that waits for `settings.toml` (M2).
  
 ### M2 — Game and instances
-- [ ] Detect the game install the way Borea does (`Borea.Storage/Game/*InstallCandidateSource.cs`): on Windows, the registry uninstall keys of the game's installer and of the Ahwoo client (HKCU and HKLM, 64- and 32-bit views); on Linux, the Ahwoo manifest under `~/.config/Ahwoo/Manifests/`; also the game folder a found loader is configured with. Fall back to `settings set game <dir>`
-- [ ] Read the installed game build
-- [ ] `instance create | list | rename | delete | activate`
-- [ ] Never touch the game's own profile in Documents/My Games
+- [x] Detect the game install the way Borea does (`Borea.Storage/Game/*InstallCandidateSource.cs`): on Windows, the registry uninstall keys of the game's installer and of the Ahwoo client (HKCU and HKLM, 64- and 32-bit views); on Linux, the Ahwoo manifest under `~/.config/Ahwoo/Manifests/`; also the game folder a found loader is configured with. Fall back to `settings set game <dir>`
+- [x] Read the installed game build
+- [x] `instance create | list | rename | delete | activate`
+- [x] Never touch the game's own profile in Documents/My Games
 
-M2 status (2026-12-05), not ticked yet:
+M2 status (2026-12-05), ticked by the owner:
 - Detection finds both installs on this machine (Ahwoo 2026.11.25.5949, installer 2026.10.13.5602), newest first. The build comes from KSA.dll's FileVersion. Linux detection is written but untested.
 - "The game folder a found loader is configured with" is left for M4, when loaders are handled.
 - `settings show | set | unset` (game, library, channel) are added; the channel setting is now the default for `search`.
