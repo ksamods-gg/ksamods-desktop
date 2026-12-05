@@ -181,17 +181,17 @@ M4 status (2026-12-05), ticked by the owner:
 - Not done: the "linking off" setting (Data layout), and blocking installs while the game runs from that instance.
 
 ### M5 — Desktop app v1
-- [ ] App shell: a Sidebar (the kit's `gpui_kit::component::sidebar`, in gpui-component 0.12.0) for navigation (Discover, Instances, Tasks, Settings), with the selected page beside it
-- [ ] Discover: search, filters (hide installed, hide incompatible), mod page with description, images and sizes
-- [ ] Image cache: fetch with `ureq` in `background_spawn`, check the sha256 from the index, and store as `<config>/cache/images/<sha256>`. Show from the file path. Only rows on screen request images. Delete cached files unused for 30 days. Add thumbnails (`image` crate) only if the M0 spike stutters
-- [ ] Opt-in crash reports, sent to Umami as a `crash` custom event with: app version, OS, panic location (`file:line`), the panic message (truncated, usernames removed from paths) and a short hash of the backtrace so identical crashes can be grouped. The full backtrace stays in the local log; Umami can't hold stack traces. No `sentry` crate
-- [ ] First-run screen: choose the library folder, plus two separate checkboxes, "Send crash reports" and "Send anonymous usage stats", both off, with a link to the privacy note. Both can be changed later in Settings
-- [ ] Discover layout: list rows first (`uniform_list`), then a card grid behind a toggle (a `uniform_list` over rows of N cards, with N recomputed on resize)
-- [ ] Opt-in usage analytics through the self-hosted Umami at `https://insights.ksamods.gg`: a `ureq` POST of custom events to `/api/send` (or the path set in `COLLECT_API_ENDPOINT`). Use the same opt-in prompt and setting as crash reports, and send no personal data: only events like `app_started` (app version, OS) and `mod_installed` (mod id). ksamods.gg is a separate website in the same Umami. The app's website (hostname `desktop.ksamods.gg`) has its ID read at build time from the `KSAMODS_UMAMI_ID` env var (`option_env!`), so it isn't in the repo; a build without it sends nothing
-- [ ] Instances: mod list with enable/disable/pin, launch button, log viewer
-- [ ] Tasks panel that shows the running and finished operations
-- [ ] Toasts for errors; nothing fails silently
-- [ ] Dark and light theme, following the OS setting by default (and when it changes), with a Light / Dark / System setting
+- [x] App shell: a Sidebar (the kit's `gpui_kit::component::sidebar`, in gpui-component 0.12.0) for navigation (Discover, Instances, Tasks, Settings), with the selected page beside it
+- [x] Discover: search, filters (hide installed, hide incompatible), mod page with description, images and sizes
+- [x] Image cache: fetch with `ureq` in `background_spawn`, check the sha256 from the index, and store as `<config>/cache/images/<sha256>`. Show from the file path. Only rows on screen request images. Delete cached files unused for 30 days. Add thumbnails (`image` crate) only if the M0 spike stutters
+- [x] Opt-in crash reports, sent to Umami as a `crash` custom event with: app version, OS, panic location (`file:line`), the panic message (truncated, usernames removed from paths) and a short hash of the backtrace so identical crashes can be grouped. The full backtrace stays in the local log; Umami can't hold stack traces. No `sentry` crate
+- [x] First-run screen: choose the library folder, plus two separate checkboxes, "Send crash reports" and "Send anonymous usage stats", both off, with a link to the privacy note. Both can be changed later in Settings
+- [x] Discover layout: list rows first (`uniform_list`), then a card grid behind a toggle (a `uniform_list` over rows of N cards, with N recomputed on resize)
+- [x] Opt-in usage analytics through the self-hosted Umami at `https://insights.ksamods.gg`: a `ureq` POST of custom events to `/api/send` (or the path set in `COLLECT_API_ENDPOINT`). Use the same opt-in prompt and setting as crash reports, and send no personal data: only events like `app_started` (app version, OS) and `mod_installed` (mod id). ksamods.gg is a separate website in the same Umami. The app's website (hostname `desktop.ksamods.gg`) has its ID read at build time from the `KSAMODS_UMAMI_ID` env var (`option_env!`), so it isn't in the repo; a build without it sends nothing
+- [x] Instances: mod list with enable/disable/pin, launch button, log viewer
+- [x] Tasks panel that shows the running and finished operations
+- [x] Toasts for errors; nothing fails silently
+- [x] Dark and light theme, following the OS setting by default (and when it changes), with a Light / Dark / System setting
  
 ### M6 — Updates and packs
 - [ ] Update one mod or all, with a plan preview
