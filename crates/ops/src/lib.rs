@@ -7,6 +7,7 @@ pub mod env;
 pub mod instances;
 pub mod launch;
 pub mod mods;
+pub mod packs;
 pub mod text;
 
 use std::path::PathBuf;
@@ -45,6 +46,15 @@ pub enum Error {
     /// The game seems to be running from this instance already.
     #[error("the game is running from {0}")]
     Running(String),
+    #[error("no pack {0}")]
+    NoPack(String),
+    /// `version` is `None` when every version is retracted.
+    #[error("{id} has no version {version:?}")]
+    NoPackVersion { id: String, version: Option<String> },
+    #[error("{0} wasn't made from a pack")]
+    NotFromPack(String),
+    #[error("the plan is blocked")]
+    Blocked(Vec<ksamods_core::resolve::Blocker>),
 }
 
 #[derive(Debug, thiserror::Error)]

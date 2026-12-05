@@ -5,11 +5,11 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use ksamods_core::channel::Channel;
-use ksamods_core::model::{Index, Release};
+use ksamods_core::model::{Index, PackVersion, Release};
 use ksamods_core::names;
 use ksamods_core::resolve::{self, Choices, Context, Installed, Plan, Step, Want, Why};
 use ksamods_game::Game;
-use ksamods_store::instance::{Instance, ModEntry};
+use ksamods_store::instance::{Instance, ModEntry, PackRef};
 use ksamods_store::library::{Change, Library, LibraryLock};
 use ksamods_store::mod_store;
 
@@ -57,6 +57,7 @@ impl Target {
                     Installed {
                         version: m.version.clone(),
                         pinned: m.pinned,
+                        from_pack: m.from_pack,
                     },
                 )
             })
@@ -87,6 +88,36 @@ impl Target {
     pub fn plan_update(&self, index: &Index, ids: &[String]) -> Plan {
         let installed = self.installed();
         resolve::update(&self.context(index, &installed), ids)
+    }
+
+    pub fn plan_pack(&self, index: &Index, pack: &PackVersion) -> Plan {
+        let installed = self.installed();
+        resolve::pack(&self.context(index, &installed), pack)
+    }
+
+    /// Runs a plan from [`Target::plan_pack`] and records the pack version
+    /// with it: `instance.toml` is written only when the plan succeeds.
+    pub fn run_pack(
+        &mut self,
+        index: &Index,
+        plan: &Plan,
+        pack: &PackVersion,
+        on: OnEvent,
+    ) -> Result<(), Error> {
+        self.instance.file.pack = Some(pack_ref(pack));
+        self.run(index, plan, on)
+    }
+
+    /// Records the pack version without changing any mod.
+    pub fn record_pack(&mut self, pack: &PackVersion) -> Result<(), Error> {
+        self.instance.file.pack = Some(pack_ref(pack));
+        let seed = self.seed();
+        self.library.save_mods(
+            self.lock.as_ref().expect("a target that records is locked"),
+            &self.instance,
+            seed.as_deref(),
+        )?;
+        Ok(())
     }
 
     pub fn plan_remove(&self, index: &Index, ids: &[String]) -> Plan {
@@ -132,8 +163,11 @@ impl Target {
                         sha256,
                         enabled: old.is_none_or(|o| o.enabled),
                         pinned: old.is_some_and(|o| o.pinned),
-                        dependency: *why != Why::Requested && old.is_none_or(|o| o.dependency),
+                        dependency: !matches!(why, Why::Requested | Why::Pack(_))
+                            && old.is_none_or(|o| o.dependency),
                         copy: false,
+                        // Any other change detaches a member from its pack.
+                        from_pack: matches!(why, Why::Pack(_)),
                     };
                     changes.push(Change::Add {
                         id: id.clone(),
@@ -179,6 +213,13 @@ impl Target {
             seed.as_deref(),
         )?;
         Ok(done)
+    }
+}
+
+fn pack_ref(pack: &PackVersion) -> PackRef {
+    PackRef {
+        id: pack.authored.id.clone(),
+        version: pack.authored.version.clone(),
     }
 }
 

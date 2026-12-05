@@ -121,6 +121,23 @@ pub fn error(error: &Error) -> String {
             t!("launch.err_prepare", id = loader, reason = error).to_string()
         }
         Error::Running(name) => t!("launch.running", name = name).to_string(),
+        Error::NoPack(id) => t!("pack.err_none", id = id).to_string(),
+        Error::NoPackVersion {
+            id,
+            version: Some(v),
+        } => t!("pack.err_no_version", id = id, version = v).to_string(),
+        Error::NoPackVersion { id, version: None } => {
+            t!("pack.err_all_retracted", id = id).to_string()
+        }
+        Error::NotFromPack(name) => t!("pack.err_not_from_pack", name = name).to_string(),
+        Error::Blocked(blockers) => {
+            let mut lines: Vec<String> = blockers.iter().map(blocker).collect();
+            lines.push(t!("plan.blocked").to_string());
+            lines.join(
+                "
+",
+            )
+        }
     }
 }
 
@@ -167,6 +184,7 @@ pub fn why(why: &Why) -> String {
         Why::RecommendedBy(by) => t!("plan.why_recommended", by = by).to_string(),
         Why::ChosenFor(by) => t!("plan.why_chosen", by = by).to_string(),
         Why::ConflictsWith(by) => t!("plan.why_conflict", by = by).to_string(),
+        Why::Pack(by) => t!("plan.why_pack", by = by).to_string(),
     }
 }
 
@@ -246,6 +264,20 @@ pub fn note(note: &Note) -> String {
             version = version,
             reason = reason.as_deref().unwrap_or("-")
         ),
+        Note::KeptOutOfPack {
+            id,
+            version,
+            pack_version,
+        } => t!(
+            "plan.note_kept_out_of_pack",
+            id = id,
+            version = version,
+            pack_version = pack_version
+        ),
+        Note::KeptNeeded { id, by } => t!("plan.note_kept_needed", id = id, by = by),
+        Note::PackRetracted { id, version } => {
+            t!("plan.note_pack_retracted", id = id, version = version)
+        }
         Note::UpToDate { id, version } => t!("plan.note_up_to_date", id = id, version = version),
         Note::PinnedKept {
             id,

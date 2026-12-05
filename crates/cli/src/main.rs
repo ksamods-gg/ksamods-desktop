@@ -9,6 +9,7 @@ mod index_cmds;
 mod instance_cmds;
 mod launch_cmds;
 mod mod_cmds;
+mod pack_cmds;
 mod setup;
 
 rust_i18n::i18n!("../../locales", fallback = "en");
@@ -53,6 +54,11 @@ enum Command {
     Settings {
         #[command(subcommand)]
         action: Option<SettingsAction>,
+    },
+    #[command(about = t!("cli.pack").to_string())]
+    Pack {
+        #[command(subcommand)]
+        action: PackAction,
     },
     #[command(about = t!("cli.instance").to_string())]
     Instance {
@@ -169,6 +175,32 @@ enum UnsetKey {
 }
 
 #[derive(Subcommand)]
+enum PackAction {
+    #[command(about = t!("cli.pack_list").to_string())]
+    List,
+    #[command(about = t!("cli.pack_show").to_string())]
+    Show { id: String },
+    #[command(about = t!("cli.pack_install").to_string())]
+    Install {
+        #[arg(value_name = "ID[@VERSION]")]
+        pack: String,
+        #[arg(long, value_name = "NAME", help = t!("cli.pack_name").to_string())]
+        name: Option<String>,
+        #[arg(long, help = t!("cli.dry_run").to_string())]
+        dry_run: bool,
+    },
+    #[command(about = t!("cli.pack_update").to_string())]
+    Update {
+        #[command(flatten)]
+        target: Target,
+        #[arg(long, value_name = "VERSION", help = t!("cli.pack_to").to_string())]
+        to: Option<String>,
+        #[arg(long, help = t!("cli.dry_run").to_string())]
+        dry_run: bool,
+    },
+}
+
+#[derive(Subcommand)]
 enum InstanceAction {
     #[command(about = t!("cli.instance_create").to_string())]
     Create { name: String },
@@ -261,6 +293,25 @@ fn main() -> ExitCode {
             target,
             dry_run,
         } => mod_cmds::remove(&mods, target.instance.as_deref(), dry_run, cli.offline),
+        Command::Pack { action } => match action {
+            PackAction::List => pack_cmds::list(cli.offline),
+            PackAction::Show { id } => pack_cmds::show(&id, cli.offline),
+            PackAction::Install {
+                pack,
+                name,
+                dry_run,
+            } => pack_cmds::install(&pack, name.as_deref(), dry_run, cli.offline),
+            PackAction::Update {
+                target,
+                to,
+                dry_run,
+            } => pack_cmds::update(
+                target.instance.as_deref(),
+                to.as_deref(),
+                dry_run,
+                cli.offline,
+            ),
+        },
         Command::Update {
             mods,
             target,

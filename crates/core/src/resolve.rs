@@ -15,7 +15,7 @@ use serde::Serialize;
 use crate::channel::Channel;
 use crate::compat::{self, Compat};
 use crate::model::{
-    ContentType, Dependency, DependencyKind, Index, Listing, ListingStatus, Release,
+    ContentType, Dependency, DependencyKind, Index, Listing, ListingStatus, PackVersion, Release,
 };
 
 /// One installed mod, as the instance records it.
@@ -23,6 +23,8 @@ use crate::model::{
 pub struct Installed {
     pub version: String,
     pub pinned: bool,
+    /// Put there by the instance's pack at the version it pins (M6).
+    pub from_pack: bool,
 }
 
 pub struct Context<'a> {
@@ -113,6 +115,8 @@ pub enum Why {
     /// An optional or suggested mod of this one, picked with `--with`.
     ChosenFor(String),
     ConflictsWith(String),
+    /// A member of this pack.
+    Pack(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -151,6 +155,22 @@ pub enum Note {
         id: String,
         version: String,
         reason: Option<String>,
+    },
+    /// Pack: the user pinned or changed this member, so it stays as it is.
+    KeptOutOfPack {
+        id: String,
+        version: String,
+        pack_version: String,
+    },
+    /// Pack: the new pack version drops this mod, but `by` still needs it.
+    KeptNeeded {
+        id: String,
+        by: String,
+    },
+    /// Pack: this version was retracted by the index stewards (RFC 0080).
+    PackRetracted {
+        id: String,
+        version: String,
     },
     /// Update: asked for, and already the newest that fits.
     UpToDate {
@@ -425,6 +445,11 @@ impl<'a> Context<'a> {
 
 /// Plans installing `wants` into an instance holding `ctx.installed`.
 pub fn install(ctx: &Context, wants: &[Want], choices: &Choices) -> Plan {
+    install_as(ctx, wants, choices, Why::Requested)
+}
+
+/// [`install`], with `why` for the wanted mods themselves.
+fn install_as(ctx: &Context, wants: &[Want], choices: &Choices, why: Why) -> Plan {
     let mut plan = Plan::default();
     let mut chosen = ctx.chosen_now();
     let mut order = Vec::new();
@@ -434,7 +459,7 @@ pub fn install(ctx: &Context, wants: &[Want], choices: &Choices) -> Plan {
             id: w.id.clone(),
             exact: w.version.clone(),
             range: Range::default(),
-            why: Why::Requested,
+            why: why.clone(),
         })
         .collect();
     let mut whys = BTreeMap::new();
@@ -446,12 +471,13 @@ pub fn install(ctx: &Context, wants: &[Want], choices: &Choices) -> Plan {
         let Some(listing) = ctx.listing(&w.id) else {
             match &w.why {
                 Why::Requested => plan.blockers.push(Blocker::NotFound { id: w.id }),
-                Why::RequiredBy(by) | Why::RecommendedBy(by) | Why::ChosenFor(by) => {
-                    plan.notes.push(Note::NotInIndex {
-                        id: w.id,
-                        needed_by: by.clone(),
-                    })
-                }
+                Why::RequiredBy(by)
+                | Why::RecommendedBy(by)
+                | Why::ChosenFor(by)
+                | Why::Pack(by) => plan.notes.push(Note::NotInIndex {
+                    id: w.id,
+                    needed_by: by.clone(),
+                }),
                 Why::ConflictsWith(_) => {}
             }
             continue;
@@ -566,17 +592,50 @@ pub fn install(ctx: &Context, wants: &[Want], choices: &Choices) -> Plan {
             version: version.0,
         });
     }
-    // Dependencies were reached after their dependents; install them first.
-    for k in order.iter().rev() {
-        let c = &chosen[k];
+    for k in dependencies_first(&order, &chosen) {
+        let c = &chosen[&k];
         plan.steps.push(Step::Install {
             id: c.id.clone(),
             version: c.version.clone(),
-            replaces: replaces.get(k).cloned(),
-            why: whys[k].clone(),
+            replaces: replaces.get(&k).cloned(),
+            why: whys[&k].clone(),
         });
     }
     plan
+}
+
+/// The new mods in an order that puts every mod after the new mods it
+/// depends on. The starting order is the reverse of how they were reached,
+/// which already holds for a single mod's dependencies; mods asked for
+/// together (a pack) can need each other in any order.
+fn dependencies_first(order: &[String], chosen: &BTreeMap<String, Chosen>) -> Vec<String> {
+    fn visit(
+        k: &str,
+        chosen: &BTreeMap<String, Chosen>,
+        new: &[String],
+        out: &mut Vec<String>,
+        seen: &mut Vec<String>,
+    ) {
+        if seen.iter().any(|s| s == k) {
+            return;
+        }
+        seen.push(k.to_string());
+        for dep in chosen[k].release.map_or(&[][..], |r| &r.dependencies[..]) {
+            if matches!(dep.kind, DependencyKind::Conflict | DependencyKind::Unknown) {
+                continue;
+            }
+            let ids = dep.id.iter().chain(dep.any_of.iter().map(|a| &a.id));
+            for d in ids.map(|id| key(id)).filter(|d| new.contains(d)) {
+                visit(&d, chosen, new, out, seen);
+            }
+        }
+        out.push(k.to_string());
+    }
+    let (mut out, mut seen) = (Vec::new(), Vec::new());
+    for k in order.iter().rev() {
+        visit(k, chosen, order, &mut out, &mut seen);
+    }
+    out
 }
 
 fn needed_by(why: &Why) -> String {
@@ -584,7 +643,8 @@ fn needed_by(why: &Why) -> String {
         Why::RequiredBy(by)
         | Why::RecommendedBy(by)
         | Why::ChosenFor(by)
-        | Why::ConflictsWith(by) => by.clone(),
+        | Why::ConflictsWith(by)
+        | Why::Pack(by) => by.clone(),
         Why::Requested => String::new(),
     }
 }
@@ -810,7 +870,8 @@ pub fn remove(ctx: &Context, ids: &[String]) -> Plan {
     plan
 }
 
-/// Plans updating `ids`, or every installed mod when empty, to the newest
+/// Plans updating `ids`, or every installed mod that isn't a pack member
+/// when empty, to the newest
 /// release that fits the channel, the game and the bounds other installed
 /// mods set. Pinned mods stay; the install plan brings new dependencies.
 ///
@@ -834,7 +895,13 @@ pub fn update(ctx: &Context, ids: &[String]) -> Plan {
             })
             .collect()
     } else {
-        chosen.values().collect()
+        // Pack members follow their pack; naming one updates (detaches) it.
+        let from_pack = |id: &str| {
+            ctx.installed
+                .iter()
+                .any(|(k, i)| key(k) == key(id) && i.from_pack)
+        };
+        chosen.values().filter(|c| !from_pack(&c.id)).collect()
     };
     let newer = |a: &str, b: &str| match (Version::parse(a), Version::parse(b)) {
         (Ok(a), Ok(b)) => a > b,
@@ -904,6 +971,120 @@ pub fn update(ctx: &Context, ids: &[String]) -> Plan {
     plan.blockers.splice(0..0, blockers);
     plan.notes.splice(0..0, notes);
     plan
+}
+
+/// Plans moving an instance to the pack version `pack` (RFC 0031, 0080):
+/// members go in at the versions it pins, and members the pack no longer has
+/// go out. Mods the user pinned, changed by hand (no longer `from_pack`) or
+/// added themselves stay as they are.
+pub fn pack(ctx: &Context, pack: &PackVersion) -> Plan {
+    let a = &pack.authored;
+    let mut notes = Vec::new();
+    if pack.is_retracted() {
+        notes.push(Note::PackRetracted {
+            id: a.id.clone(),
+            version: a.version.clone(),
+        });
+    }
+    let mut wants = Vec::new();
+    for m in &a.mods {
+        match ctx.installed.iter().find(|(id, _)| key(id) == key(&m.id)) {
+            Some((_, i)) if i.version == m.version => {}
+            Some((id, i)) if i.pinned || !i.from_pack => notes.push(Note::KeptOutOfPack {
+                id: id.clone(),
+                version: i.version.clone(),
+                pack_version: m.version.clone(),
+            }),
+            _ => wants.push(Want {
+                id: m.id.clone(),
+                version: Some(m.version.clone()),
+            }),
+        }
+    }
+
+    let member = |id: &str| a.mods.iter().any(|m| key(&m.id) == key(id));
+    let mut dropped: Vec<String> = ctx
+        .installed
+        .iter()
+        .filter(|(id, i)| i.from_pack && !i.pinned && !member(id))
+        .map(|(id, _)| id.clone())
+        .collect();
+    // A dropped member that a mod staying behind requires stays too.
+    let removal = loop {
+        let plan = remove(ctx, &dropped);
+        let mut kept = false;
+        for b in &plan.blockers {
+            if let Blocker::NeededBy { id, by } = b
+                && dropped.iter().any(|d| key(d) == key(id))
+            {
+                dropped.retain(|d| key(d) != key(id));
+                notes.push(Note::KeptNeeded {
+                    id: id.clone(),
+                    by: by.clone(),
+                });
+                kept = true;
+            }
+        }
+        if !kept {
+            break plan;
+        }
+    };
+
+    // Recommended mods come only when the pack pins them (RFC 0080).
+    let without = a
+        .mods
+        .iter()
+        .filter_map(|m| ctx.release_of(&m.id, &m.version))
+        .flat_map(|r| &r.dependencies)
+        .filter(|d| d.kind == DependencyKind::Recommends)
+        .filter_map(|d| d.id.clone())
+        .collect();
+    let rest: BTreeMap<String, Installed> = ctx
+        .installed
+        .iter()
+        .filter(|(id, _)| !dropped.iter().any(|d| key(d) == key(id)))
+        .map(|(id, i)| (id.clone(), i.clone()))
+        .collect();
+    let without_dropped = Context {
+        installed: &rest,
+        ..*ctx
+    };
+    let choices = Choices {
+        without,
+        ..Choices::default()
+    };
+    let mut plan = install_as(&without_dropped, &wants, &choices, Why::Pack(a.id.clone()));
+    plan.steps.splice(0..0, removal.steps);
+    plan.blockers.splice(0..0, removal.blockers);
+    plan.notes.splice(0..0, notes);
+    plan.extras.clear();
+    plan
+}
+
+/// How many members of `pack` have a newer release (RFC 0080): higher
+/// SemVer, not yanked, and at least as stable as the pinned one. It reads
+/// only the index, so every player sees the same count.
+pub fn newer_members(index: &Index, pack: &PackVersion) -> usize {
+    pack.authored
+        .mods
+        .iter()
+        .filter(|m| {
+            let Some(listing) = index.listing(&m.id) else {
+                return false;
+            };
+            let Some(pinned) = listing.releases.iter().find(|r| r.version == m.version) else {
+                return false;
+            };
+            let Some(v) = pinned.semver() else {
+                return false;
+            };
+            listing.releases.iter().any(|r| {
+                !r.yanked
+                    && r.release_status <= pinned.release_status
+                    && r.semver().is_some_and(|n| n > v)
+            })
+        })
+        .count()
 }
 
 /// The required and recommended bounds the other chosen mods set on `id`.
@@ -1111,6 +1292,7 @@ mod tests {
             Installed {
                 version: "1.0.0".into(),
                 pinned: false,
+                from_pack: false,
             },
         );
         let plan = install(&ctx(&idx, &inst), &want("A"), &Choices::default());
@@ -1130,6 +1312,7 @@ mod tests {
             Installed {
                 version: "1.1.0".into(),
                 pinned: false,
+                from_pack: false,
             },
         );
         assert!(install(&ctx(&idx, &inst), &want("A"), &Choices::default()).can_run());
@@ -1140,6 +1323,7 @@ mod tests {
             Installed {
                 version: "1.0.0".into(),
                 pinned: false,
+                from_pack: false,
             },
         );
         inst.insert(
@@ -1147,6 +1331,7 @@ mod tests {
             Installed {
                 version: "1.0.0".into(),
                 pinned: false,
+                from_pack: false,
             },
         );
         let plan = install(&ctx(&idx, &inst), &want("A"), &allow);
@@ -1159,6 +1344,7 @@ mod tests {
                 let i = Installed {
                     version: version.to_string(),
                     pinned: *pinned,
+                    from_pack: false,
                 };
                 (id.to_string(), i)
             })
@@ -1190,6 +1376,10 @@ mod tests {
         ]);
         let plan = update(&ctx(&idx, &inst), &[]);
         assert!(plan.can_run(), "{:?}", plan.blockers);
+        let mut member = inst.clone();
+        member.get_mut("C").unwrap().from_pack = true;
+        let without_c = update(&ctx(&idx, &member), &[]);
+        assert!(installs(&without_c).iter().all(|(id, _)| id != "C"));
         let mut got = installs(&plan);
         got.sort();
         assert_eq!(
@@ -1206,6 +1396,162 @@ mod tests {
                 .iter()
                 .any(|n| matches!(n, Note::HeldBack { id, by, .. } if id == "B" && by == "A"))
         );
+    }
+
+    fn pack_version(version: &str, mods: &[(&str, &str)]) -> PackVersion {
+        PackVersion {
+            authored: crate::model::PackAuthored {
+                id: "P".into(),
+                name: "P".into(),
+                version: version.into(),
+                summary: String::new(),
+                authors: Vec::new(),
+                released_at: None,
+                mods: mods
+                    .iter()
+                    .map(|(id, v)| crate::model::PackMember {
+                        id: id.to_string(),
+                        version: v.to_string(),
+                    })
+                    .collect(),
+            },
+            index_status: None,
+        }
+    }
+
+    #[test]
+    fn pack_installs_exact_pins_and_skips_unpinned_recommends() {
+        let idx = index(vec![
+            listing(
+                "A",
+                vec![
+                    rel("1.0.0", vec![dep("C", DependencyKind::Recommends)]),
+                    rel("2.0.0", vec![]),
+                ],
+            ),
+            listing("B", vec![rel("1.0.0", vec![])]),
+            listing("C", vec![rel("1.0.0", vec![])]),
+        ]);
+        let inst = none();
+        let plan = pack(
+            &ctx(&idx, &inst),
+            &pack_version(
+                "1.0.0",
+                &[("A", "1.0.0"), ("B", "1.0.0"), ("Gone", "1.0.0")],
+            ),
+        );
+        assert!(plan.can_run(), "{:?}", plan.blockers);
+        let mut got = installs(&plan);
+        got.sort();
+        assert_eq!(
+            got,
+            [("A".into(), "1.0.0".into()), ("B".into(), "1.0.0".into())]
+        );
+        assert!(
+            plan.steps
+                .iter()
+                .all(|s| matches!(s, Step::Install { why: Why::Pack(p), .. } if p == "P"))
+        );
+        assert!(
+            plan.notes
+                .iter()
+                .any(|n| matches!(n, Note::NotInIndex { id, .. } if id == "Gone"))
+        );
+    }
+
+    #[test]
+    fn pack_update_keeps_pinned_detached_and_needed_mods() {
+        let idx = index(vec![
+            listing("A", vec![rel("1.0.0", vec![]), rel("2.0.0", vec![])]),
+            listing("D", vec![rel("1.0.0", vec![])]),
+            listing("E", vec![rel("1.0.0", vec![]), rel("1.1.0", vec![])]),
+            listing("F", vec![rel("1.0.0", vec![])]),
+            listing("G", vec![rel("1.0.0", vec![]), rel("2.0.0", vec![])]),
+            listing(
+                "U",
+                vec![rel("1.0.0", vec![dep("F", DependencyKind::Required)])],
+            ),
+        ]);
+        let mut inst = installed(&[
+            ("A", "1.0.0", false),
+            ("D", "1.0.0", false),
+            ("E", "1.1.0", false),
+            ("F", "1.0.0", false),
+            ("G", "1.0.0", true),
+            ("U", "1.0.0", false),
+        ]);
+        for id in ["A", "D", "F", "G"] {
+            inst.get_mut(id).unwrap().from_pack = true;
+        }
+        // E was changed by hand (detached); U was added by the user.
+        let plan = pack(
+            &ctx(&idx, &inst),
+            &pack_version("2.0.0", &[("A", "2.0.0"), ("E", "1.0.0"), ("G", "2.0.0")]),
+        );
+        assert!(plan.can_run(), "{:?}", plan.blockers);
+        assert_eq!(
+            plan.steps,
+            [
+                Step::Remove {
+                    id: "D".into(),
+                    version: "1.0.0".into(),
+                    why: Why::Requested
+                },
+                Step::Install {
+                    id: "A".into(),
+                    version: "2.0.0".into(),
+                    replaces: Some("1.0.0".into()),
+                    why: Why::Pack("P".into())
+                },
+            ]
+        );
+        for kept in ["E", "G"] {
+            assert!(
+                plan.notes
+                    .iter()
+                    .any(|n| matches!(n, Note::KeptOutOfPack { id, .. } if id == kept)),
+                "{kept}: {:?}",
+                plan.notes
+            );
+        }
+        assert!(plan.notes.contains(&Note::KeptNeeded {
+            id: "F".into(),
+            by: "U".into()
+        }));
+    }
+
+    #[test]
+    fn mods_asked_for_together_install_dependencies_first() {
+        let idx = index(vec![
+            listing(
+                "A",
+                vec![rel("1.0.0", vec![dep("B", DependencyKind::Required)])],
+            ),
+            listing(
+                "B",
+                vec![rel("1.0.0", vec![dep("C", DependencyKind::Required)])],
+            ),
+            listing("C", vec![rel("1.0.0", vec![])]),
+        ]);
+        let inst = none();
+        let wants = [Want::parse("C"), Want::parse("B"), Want::parse("A")];
+        let plan = install(&ctx(&idx, &inst), &wants, &Choices::default());
+        let order: Vec<String> = installs(&plan).into_iter().map(|(id, _)| id).collect();
+        assert_eq!(order, ["C", "B", "A"]);
+    }
+
+    #[test]
+    fn newer_members_counts_stable_enough_newer_releases() {
+        let mut testing = rel("1.1.0", vec![]);
+        testing.release_status = ReleaseStatus::Testing;
+        let mut yanked = rel("1.2.0", vec![]);
+        yanked.yanked = true;
+        let idx = index(vec![
+            listing("A", vec![rel("1.0.0", vec![]), testing, yanked]),
+            listing("B", vec![rel("1.0.0", vec![]), rel("1.0.1", vec![])]),
+        ]);
+        let p = pack_version("1.0.0", &[("A", "1.0.0"), ("B", "1.0.0")]);
+        assert_eq!(newer_members(&idx, &p), 1);
     }
 
     #[test]
@@ -1238,6 +1584,7 @@ mod tests {
             Installed {
                 version: "1.0.0".into(),
                 pinned: false,
+                from_pack: false,
             },
         );
         let plan = install(&ctx(&idx, &inst), &want("A"), &Choices::default());
@@ -1293,6 +1640,7 @@ mod tests {
             Installed {
                 version: "0.5.3".into(),
                 pinned: false,
+                from_pack: false,
             },
         );
         assert_eq!(
@@ -1351,6 +1699,7 @@ mod tests {
             Installed {
                 version: "1.0.0".into(),
                 pinned: false,
+                from_pack: false,
             },
         );
         inst.insert(
@@ -1358,6 +1707,7 @@ mod tests {
             Installed {
                 version: "1.0.0".into(),
                 pinned: false,
+                from_pack: false,
             },
         );
         let c = ctx(&idx, &inst);

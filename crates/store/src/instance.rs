@@ -38,6 +38,15 @@ pub struct InstanceFile {
     /// Installed mods by listing id, which is also the folder name in `mods/`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub mods: BTreeMap<String, ModEntry>,
+    /// The pack this instance was made from, at the version it follows (M6).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack: Option<PackRef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PackRef {
+    pub id: String,
+    pub version: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -56,6 +65,11 @@ pub struct ModEntry {
     /// A private copy instead of a link into the store.
     #[serde(default)]
     pub copy: bool,
+    /// Put there by the instance's pack at the version it pins. Changing the
+    /// mod by hand clears it: the mod is then the user's, and pack updates
+    /// leave it alone (M6).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_pack: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -85,6 +99,7 @@ impl InstanceFile {
             last_played: None,
             session: None,
             mods: BTreeMap::new(),
+            pack: None,
         }
     }
 
@@ -155,8 +170,13 @@ mod tests {
                 pinned: true,
                 dependency: false,
                 copy: false,
+                from_pack: true,
             },
         );
+        file.pack = Some(PackRef {
+            id: "P".into(),
+            version: "1.0.0".into(),
+        });
         file.save(&path).unwrap();
         assert_eq!(InstanceFile::load(&path).unwrap(), file);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();

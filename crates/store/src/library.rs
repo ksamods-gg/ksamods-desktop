@@ -500,6 +500,7 @@ mod tests {
             pinned: false,
             dependency: false,
             copy: false,
+            from_pack: false,
         };
         let (v1, v2) = (entry("1"), entry("2"));
         let foo = inst.dir.join("mods/Foo");
@@ -593,6 +594,7 @@ mod tests {
             pinned: false,
             dependency: false,
             copy: false,
+            from_pack: false,
         };
         let mut a = lib.create(&lock, "A").unwrap();
         let mut b = lib.create(&lock, "B").unwrap();

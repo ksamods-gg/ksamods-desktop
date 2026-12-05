@@ -387,13 +387,41 @@ pub struct Downloads {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Pack {
     pub id: String,
+    /// Descending by SemVer precedence (snapshot spec); absent on a tombstone.
     #[serde(default)]
     pub versions: Vec<PackVersion>,
+    #[serde(default)]
+    pub index_status: Option<IndexStatus>,
+}
+
+impl Pack {
+    pub fn is_delisted(&self) -> bool {
+        matches!(&self.index_status, Some(s) if s.state == IndexState::Delisted)
+    }
+
+    /// The newest version that isn't retracted.
+    pub fn newest(&self) -> Option<&PackVersion> {
+        self.versions.iter().find(|v| !v.is_retracted())
+    }
+
+    pub fn version(&self, version: &str) -> Option<&PackVersion> {
+        let version = version.trim_start_matches('v');
+        self.versions.iter().find(|v| v.authored.version == version)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PackVersion {
     pub authored: PackAuthored,
+    /// Set when a steward retracted this version (RFC 0080).
+    #[serde(default)]
+    pub index_status: Option<IndexStatus>,
+}
+
+impl PackVersion {
+    pub fn is_retracted(&self) -> bool {
+        matches!(&self.index_status, Some(s) if s.state == IndexState::Retracted)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

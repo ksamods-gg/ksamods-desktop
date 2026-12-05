@@ -23,7 +23,7 @@ pub struct InstallArgs {
     pub dry_run: bool,
 }
 
-fn policy(offline: bool) -> Policy {
+pub fn policy(offline: bool) -> Policy {
     if offline {
         Policy::Offline
     } else {
@@ -112,7 +112,7 @@ pub fn set_flag(ids: &[String], instance: Option<&str>, flag: Flag) -> Result<()
     Ok(())
 }
 
-fn show_plan(instance: &str, plan: &Plan, index: &Index) {
+pub fn show_plan(instance: &str, plan: &Plan, index: &Index) {
     if !plan.steps.is_empty() {
         println!("{}", t!("plan.heading", name = instance));
     }
@@ -198,6 +198,9 @@ pub fn list(instance: Option<&str>, json: bool) -> Result<(), Reported> {
         }
         if m.copy {
             flags.push(t!("mods.flag_copy"));
+        }
+        if m.from_pack {
+            flags.push(t!("mods.flag_pack"));
         }
         println!("{id:width$}  {:vwidth$}  {}", m.version, flags.join(", "));
     }
