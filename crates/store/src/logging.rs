@@ -7,7 +7,33 @@ use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_subscriber::EnvFilter;
 
 const KEEP_DAYS: usize = 7;
-const CRASH_MARKER: &str = "last-crash.txt";
+const CRASH_MARKER: &str = "last-crash.toml";
+
+/// What the previous run's panic left behind for the next start.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Crash {
+    /// `file:line` in our source.
+    pub location: String,
+    pub message: String,
+    /// A short hash of the backtrace's function names, so identical crashes
+    /// group together; addresses change every run, names don't.
+    pub fingerprint: String,
+}
+
+fn fingerprint(backtrace: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    // `DefaultHasher::new` uses fixed keys, so the hash is stable across runs.
+    let mut hasher = std::hash::DefaultHasher::new();
+    for line in backtrace.lines().map(str::trim) {
+        // Frames read `12: some::function`; `at file:line` lines follow them.
+        if let Some((n, name)) = line.split_once(": ")
+            && n.chars().all(|c| c.is_ascii_digit())
+        {
+            name.hash(&mut hasher);
+        }
+    }
+    format!("{:08x}", hasher.finish() as u32)
+}
 
 /// Logs to one file per day in `logs_dir`, keeping the last 7, and installs a
 /// panic hook that writes the panic to the log and leaves a crash marker.
@@ -35,21 +61,37 @@ pub fn init(logs_dir: &Path, prefix: &str) -> io::Result<()> {
     let marker = logs_dir.join(CRASH_MARKER);
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let backtrace = Backtrace::force_capture();
+        let backtrace = Backtrace::force_capture().to_string();
         tracing::error!("panic: {info}\n{backtrace}");
-        let _ = fs::write(&marker, info.to_string());
+        let message = info
+            .payload()
+            .downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| info.payload().downcast_ref::<String>().cloned())
+            .unwrap_or_default();
+        let crash = Crash {
+            location: info
+                .location()
+                .map(|l| format!("{}:{}", l.file(), l.line()))
+                .unwrap_or_default(),
+            message,
+            fingerprint: fingerprint(&backtrace),
+        };
+        if let Ok(text) = toml::to_string(&crash) {
+            let _ = fs::write(&marker, text);
+        }
         default_hook(info);
     }));
     Ok(())
 }
 
-/// The message of the last crash, if the previous run crashed. Removes the
-/// marker so it's reported once.
-pub fn take_last_crash(logs_dir: &Path) -> Option<String> {
+/// The last crash, if the previous run crashed. Removes the marker so it's
+/// reported once.
+pub fn take_last_crash(logs_dir: &Path) -> Option<Crash> {
     let marker: PathBuf = logs_dir.join(CRASH_MARKER);
-    let message = fs::read_to_string(&marker).ok()?;
+    let text = fs::read_to_string(&marker).ok()?;
     let _ = fs::remove_file(&marker);
-    Some(message)
+    toml::from_str(&text).ok()
 }
 
 #[cfg(test)]
@@ -60,9 +102,14 @@ mod tests {
     fn crash_marker_is_reported_once() {
         let dir = std::env::temp_dir().join(format!("ksamods-crash-test-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join(CRASH_MARKER), "boom").unwrap();
+        let crash = Crash {
+            location: "src/main.rs:1".into(),
+            message: "boom".into(),
+            fingerprint: "0".into(),
+        };
+        fs::write(dir.join(CRASH_MARKER), toml::to_string(&crash).unwrap()).unwrap();
 
-        assert_eq!(take_last_crash(&dir).as_deref(), Some("boom"));
+        assert_eq!(take_last_crash(&dir), Some(crash));
         assert_eq!(take_last_crash(&dir), None);
 
         fs::remove_dir_all(&dir).unwrap();
@@ -88,13 +135,26 @@ mod tests {
                 .unwrap()
                 .contains("deliberate test panic")
         );
-        assert!(
-            take_last_crash(&dir)
-                .unwrap()
-                .contains("deliberate test panic")
-        );
+        let crash = take_last_crash(&dir).unwrap();
+        assert_eq!(crash.message, "deliberate test panic");
+        assert!(crash.location.contains("logging.rs"), "{}", crash.location);
+        assert_eq!(crash.fingerprint.len(), 8);
 
         let _ = std::panic::take_hook();
         fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod fingerprint_tests {
+    #[test]
+    fn ignores_addresses_and_paths() {
+        let a = "   0: app::boom\n             at C:\\Users\\x\\src\\main.rs:3\n   1: std::rt\n";
+        let b = "   0: app::boom\n             at /home/y/src/main.rs:9\n   1: std::rt\n";
+        assert_eq!(super::fingerprint(a), super::fingerprint(b));
+        assert_ne!(
+            super::fingerprint(a),
+            super::fingerprint("   0: app::other\n")
+        );
     }
 }

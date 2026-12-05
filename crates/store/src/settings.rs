@@ -21,6 +21,27 @@ pub struct Settings {
     pub active_instance: Option<String>,
     #[serde(default)]
     pub channel: Channel,
+    #[serde(default)]
+    pub theme: Theme,
+    /// Opt-in, off until the user turns it on (PLAN.md M5).
+    #[serde(default)]
+    pub crash_reports: bool,
+    /// Opt-in, off until the user turns it on.
+    #[serde(default)]
+    pub usage_stats: bool,
+    /// The app's first-run screen has been through.
+    #[serde(default)]
+    pub setup_done: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    /// Follows the operating system, also when it changes.
+    #[default]
+    System,
+    Light,
+    Dark,
 }
 
 impl Settings {
@@ -61,6 +82,9 @@ mod tests {
             library_dir: None,
             active_instance: Some("Career".into()),
             channel: Channel::Testing,
+            theme: Theme::Dark,
+            crash_reports: true,
+            ..Settings::default()
         };
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path).unwrap(), settings);

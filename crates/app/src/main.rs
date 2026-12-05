@@ -11,6 +11,7 @@ use gpui_kit::component::sidebar::{Sidebar, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::{TitleBar, WindowExt};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use ksamods_ops::ksamods_store::logging::Crash;
 use rust_i18n::t;
 
 rust_i18n::i18n!("../../locales", fallback = "en");
@@ -18,9 +19,13 @@ rust_i18n::i18n!("../../locales", fallback = "en");
 mod actions;
 mod assets;
 mod discover;
+mod first_run;
 mod images;
 mod instances;
+mod prefs;
+mod settings_page;
 mod tasks;
+mod telemetry;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -55,19 +60,22 @@ impl Page {
 
 struct Shell {
     logs_dir: Option<PathBuf>,
-    last_crash: Option<String>,
+    last_crash: Option<Crash>,
     page: Page,
     tasks: Entity<tasks::Tasks>,
     discover: Entity<discover::Discover>,
     instances: Entity<instances::Instances>,
     tasks_page: Entity<tasks::TasksPage>,
+    settings_page: Entity<settings_page::SettingsPage>,
+    /// Shown instead of the pages until the user has been through it.
+    first_run: Option<Entity<first_run::FirstRun>>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Shell {
     fn new(
         logs_dir: Option<PathBuf>,
-        last_crash: Option<String>,
+        last_crash: Option<Crash>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -76,7 +84,11 @@ impl Shell {
         let discover = cx.new(|cx| discover::Discover::new(images, tasks.clone(), window, cx));
         let instances = cx.new(|cx| instances::Instances::new(tasks.clone(), window, cx));
         let tasks_page = cx.new(|cx| tasks::TasksPage::new(tasks.clone(), cx));
-        let subscriptions = vec![
+        let settings_page = cx.new(settings_page::SettingsPage::new);
+        let prefs = cx.global::<prefs::Prefs>();
+        let first_run = (!prefs.settings.setup_done && prefs.broken.is_none())
+            .then(|| cx.new(|cx| first_run::FirstRun::new(window, cx)));
+        let mut subscriptions = vec![
             // Nothing fails silently: every failure is a toast, and so is
             // every success worth announcing.
             cx.subscribe_in(
@@ -95,7 +107,22 @@ impl Shell {
                 },
             ),
             cx.observe(&tasks, |_, _, cx| cx.notify()),
+            // "System" follows the OS, also when it changes.
+            cx.observe_window_appearance(window, |_, window, cx| {
+                if prefs::get(cx).theme == ksamods_ops::ksamods_store::settings::Theme::System {
+                    prefs::apply_theme(window, cx);
+                }
+            }),
         ];
+        if let Some(first_run) = &first_run {
+            subscriptions.push(cx.subscribe(first_run, |this, _, _: &first_run::Done, cx| {
+                this.first_run = None;
+                // The library may have moved.
+                this.instances.update(cx, |i, cx| i.reload(cx));
+                this.discover.update(cx, |d, cx| d.reload(cx));
+                cx.notify();
+            }));
+        }
         Self {
             logs_dir,
             last_crash,
@@ -104,6 +131,8 @@ impl Shell {
             discover,
             instances,
             tasks_page,
+            settings_page,
+            first_run,
             _subscriptions: subscriptions,
         }
     }
@@ -132,17 +161,15 @@ impl Shell {
             Page::Discover => self.discover.clone().into_any_element(),
             Page::Instances => self.instances.clone().into_any_element(),
             Page::Tasks => self.tasks_page.clone().into_any_element(),
-            Page::Settings => div()
-                .p_4()
-                .child(t!("nav.coming").to_string())
-                .into_any_element(),
+            Page::Settings => self.settings_page.clone().into_any_element(),
         }
     }
 }
 
 impl Render for Shell {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let crash_banner = self.last_crash.as_ref().map(|message| {
+        let crash_banner = self.last_crash.as_ref().map(|crash| {
+            let message = &crash.message;
             let logs_dir = self.logs_dir.clone();
             div()
                 .flex()
@@ -171,22 +198,27 @@ impl Render for Shell {
             .flex()
             .flex_col()
             .child(TitleBar::new().child(t!("app.title").to_string()))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .child(self.sidebar(cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .children(crash_banner)
-                            .child(div().flex_1().min_h_0().child(self.page())),
-                    ),
-            )
+            .when_some(self.first_run.clone(), |this, first_run| {
+                this.child(div().flex_1().min_h_0().child(first_run))
+            })
+            .when(self.first_run.is_none(), |this| {
+                this.child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .child(self.sidebar(cx))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .children(crash_banner)
+                                .child(div().flex_1().min_h_0().child(self.page())),
+                        ),
+                )
+            })
     }
 }
 
@@ -238,7 +270,13 @@ fn main() {
                 window_min_size: Some(size(px(720.), px(480.))),
                 ..TitleBar::window_options()
             };
+            cx.set_global(prefs::load());
+            telemetry::app_started(cx);
+            if let Some(crash) = &last_crash {
+                telemetry::crash(crash, cx);
+            }
             gpui_kit::open_window(options, cx, |window, cx| {
+                prefs::apply_theme(window, cx);
                 cx.new(|cx| Shell::new(logs_dir, last_crash, window, cx))
             })
             .expect("failed to open window");

@@ -10,10 +10,8 @@ publish = false
 gpui-kit.workspace = true
 ksamods-ops.workspace = true
 rust-i18n.workspace = true
-tracing.workspace = true
-
-[dev-dependencies]
 serde_json.workspace = true
+tracing.workspace = true
 
 [lints]
 workspace = true

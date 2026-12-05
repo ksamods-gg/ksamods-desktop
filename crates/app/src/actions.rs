@@ -10,6 +10,7 @@ use ksamods_ops::{OnEvent, env, instances, launch, text};
 use rust_i18n::t;
 
 use crate::tasks::{Say, Tasks, events};
+use crate::telemetry;
 
 fn err(e: ksamods_ops::Error) -> String {
     tracing::error!(error = %e, "operation failed");
@@ -59,6 +60,7 @@ fn change(
 pub fn install(tasks: &Entity<Tasks>, instance: String, id: String, cx: &mut App) {
     let title = t!("tasks.install", id = id, name = instance).to_string();
     let key = mods_key(&instance);
+    let stats = telemetry::usage_on(cx);
     tasks.update(cx, |tasks, cx| {
         tasks.run(
             title,
@@ -68,8 +70,13 @@ pub fn install(tasks: &Entity<Tasks>, instance: String, id: String, cx: &mut App
                 let on = events(say);
                 let mut target = mods::target(Some(&instance), true, &on).map_err(err)?;
                 let index = index(&on)?;
-                let plan = target.plan_install(&index, &mods::wants(&[id]), &Choices::default());
-                change(&mut target, &index, &plan, say, &on)
+                let wants = mods::wants(std::slice::from_ref(&id));
+                let plan = target.plan_install(&index, &wants, &Choices::default());
+                let done = change(&mut target, &index, &plan, say, &on)?;
+                if stats && !plan.steps.is_empty() {
+                    telemetry::post("mod_installed", &[("mod", &id)]);
+                }
+                Ok(done)
             },
             cx,
         )
