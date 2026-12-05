@@ -4,6 +4,11 @@ app.title: "ksamods-desktop"
 app.last_crash: "ksamods-desktop crashed last time: %{message}. The full report is in the log folder."
 app.open_logs: "Open log folder"
 app.dismiss: "Dismiss"
+nav.discover: "Discover"
+nav.instances: "Instances"
+nav.tasks: "Tasks"
+nav.settings: "Settings"
+nav.coming: "Coming soon."
 
 cli.about: "Install and manage Kitten Space Agency mods"
 

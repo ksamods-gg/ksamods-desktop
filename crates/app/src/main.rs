@@ -2,8 +2,11 @@
 
 use std::path::PathBuf;
 
+use gpui_kit::assets::IconName;
+use gpui_kit::component::TitleBar;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::Button;
+use gpui_kit::component::sidebar::{Sidebar, SidebarMenu, SidebarMenuItem};
 use gpui_kit::*;
 use rust_i18n::t;
 
@@ -11,10 +14,69 @@ rust_i18n::i18n!("../../locales", fallback = "en");
 
 mod spike;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Discover,
+    Instances,
+    Tasks,
+    Settings,
+}
+
+impl Page {
+    const ALL: [Page; 4] = [Page::Discover, Page::Instances, Page::Tasks, Page::Settings];
+
+    fn label(self) -> String {
+        match self {
+            Page::Discover => t!("nav.discover"),
+            Page::Instances => t!("nav.instances"),
+            Page::Tasks => t!("nav.tasks"),
+            Page::Settings => t!("nav.settings"),
+        }
+        .to_string()
+    }
+
+    fn icon(self) -> IconName {
+        match self {
+            Page::Discover => IconName::Compass,
+            Page::Instances => IconName::Boxes,
+            Page::Tasks => IconName::ListChecks,
+            Page::Settings => IconName::Settings,
+        }
+    }
+}
+
 struct Shell {
     logs_dir: Option<PathBuf>,
     last_crash: Option<String>,
+    page: Page,
     discover: Entity<spike::Discover>,
+}
+
+impl Shell {
+    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let items = Page::ALL.map(|page| {
+            SidebarMenuItem::new(page.label())
+                .icon(page.icon())
+                .active(self.page == page)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.page = page;
+                    cx.notify();
+                }))
+        });
+        Sidebar::new("nav")
+            .collapsible(false)
+            .child(SidebarMenu::new().children(items))
+    }
+
+    fn page(&self) -> AnyElement {
+        match self.page {
+            Page::Discover => self.discover.clone().into_any_element(),
+            _ => div()
+                .p_4()
+                .child(t!("nav.coming").to_string())
+                .into_any_element(),
+        }
+    }
 }
 
 impl Render for Shell {
@@ -47,8 +109,23 @@ impl Render for Shell {
             .size_full()
             .flex()
             .flex_col()
-            .children(crash_banner)
-            .child(div().flex_1().child(self.discover.clone()))
+            .child(TitleBar::new().child(t!("app.title").to_string()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(self.sidebar(cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .children(crash_banner)
+                            .child(div().flex_1().min_h_0().child(self.page())),
+                    ),
+            )
     }
 }
 
@@ -81,34 +158,34 @@ fn main() {
         "ksamods-desktop starting"
     );
 
-    gpui_kit::application().run(move |cx| {
-        gpui_kit::init(cx);
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
 
-        // gpui-kit leaves quitting to the app: quit once the last window is gone.
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
-
-        let bounds = Bounds::centered(None, size(px(1100.), px(720.)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions {
-                title: Some(t!("app.title").to_string().into()),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        gpui_kit::open_window(options, cx, |window, cx| {
-            let discover = cx.new(|cx| spike::Discover::new(window, cx));
-            cx.new(|_| Shell {
-                logs_dir,
-                last_crash,
-                discover,
+            // gpui-kit leaves quitting to the app: quit once the last window is gone.
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
             })
-        })
-        .expect("failed to open window");
-    });
+            .detach();
+
+            let bounds = Bounds::centered(None, size(px(1100.), px(720.)), cx);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(720.), px(480.))),
+                ..TitleBar::window_options()
+            };
+            gpui_kit::open_window(options, cx, |window, cx| {
+                let discover = cx.new(|cx| spike::Discover::new(window, cx));
+                cx.new(|_| Shell {
+                    logs_dir,
+                    last_crash,
+                    page: Page::Discover,
+                    discover,
+                })
+            })
+            .expect("failed to open window");
+        });
 }
