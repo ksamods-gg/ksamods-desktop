@@ -164,12 +164,12 @@ M3 status (2026-12-05), ticked by the owner:
 - Left for later: loaders install at launch (M4); store snapshots and "break out" after the game exits (M4, when ksamods watches the game); the "always copy" rule for mods that rewrite their own files waits until the index carries RFC 0035's `manages` (no listing has it yet); removing dependencies nothing needs any more, and cleaning unused store entries. The plan's "Download" size also counts archives already in the store.
  
 ### M4 — Launch
-- [ ] Install the mod loader automatically when a launch needs it; pin a loader version per instance
-- [ ] Launch with the instance's data dir and launch arguments
-- [ ] Capture the game log; detect a failed launch or crash and name the mod responsible where the log shows it
-- [ ] Playtime and last played: process start to exit for launches the app watches. If the app wasn't watching the whole session (closed mid-game, or it crashed), save the start time and settle it from the game log on the next start. Launches under 1 minute don't count
+- [x] Install the mod loader automatically when a launch needs it; pin a loader version per instance
+- [x] Launch with the instance's data dir and launch arguments
+- [x] Capture the game log; detect a failed launch or crash and name the mod responsible where the log shows it
+- [x] Playtime and last played: process start to exit for launches the app watches. If the app wasn't watching the whole session (closed mid-game, or it crashed), save the start time and settle it from the game log on the next start. Launches under 1 minute don't count
  
-M4 status (2026-12-05), not ticked yet:
+M4 status (2026-12-05), ticked by the owner:
 - Loaders are driven entirely by their listings, so StarMap and Oxidizer both work with no loader-specific code: `[provides].launch` and `[provides.platform]` (RFC 0067, e.g. `dotnet StarMap.dll` on Linux), `[provides.configure]` for the game path (JSON or TOML, other keys kept), `[provides.instance]` for `-InstancePath` and the variable (RFC 0049). A loader that can't take an instance is refused rather than started on the shared profile.
 - The loader comes from the enabled mods' `loader` bounds (two different loaders stop with a message); with no code mods, the loader the most listings use. It's installed into `<app dir>/loaders/<id>/<version>-<sha12>/` and pinned in `instance.toml`; the pin holds until a mod's bounds rule it out.
 - `ksamods launch [--instance] [--detach] [-- ARGS]` and `ksamods instance args <name> [ARGS]` (saved per instance). The loader's console goes to `<instance>/Logs/ksamods-launch.log`.
