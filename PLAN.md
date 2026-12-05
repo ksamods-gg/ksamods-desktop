@@ -43,7 +43,8 @@ crates/
   index/     # fetch, cache and parse index.json; HTTP + JSON
   store/     # filesystem: library, instances, shared mod store, backups
   game/      # find the game install, read its build, mod loader handling, launch, logs
-  cli/       # `ksamods` binary (clap) over core/index/store/game
+  ops/       # shared operations (install, remove, launch) the cli and app call; returns data and events, never prints
+  cli/       # `ksamods` binary (clap) over ops
   app/       # GPUI Kit desktop app; calls the same services as cli
 ```
  
@@ -186,7 +187,7 @@ M4 status (2026-12-05), ticked by the owner:
 - [ ] Opt-in crash reports, sent to Umami as a `crash` custom event with: app version, OS, panic location (`file:line`), the panic message (truncated, usernames removed from paths) and a short hash of the backtrace so identical crashes can be grouped. The full backtrace stays in the local log; Umami can't hold stack traces. No `sentry` crate
 - [ ] First-run screen: choose the library folder, plus two separate checkboxes, "Send crash reports" and "Send anonymous usage stats", both off, with a link to the privacy note. Both can be changed later in Settings
 - [ ] Discover layout: list rows first (`uniform_list`), then a card grid behind a toggle (a `uniform_list` over rows of N cards, with N recomputed on resize)
-- [ ] Opt-in usage analytics through the self-hosted Umami at `https://insights.ksamods.gg`: a `ureq` POST of custom events to `/api/send` (or the path set in `COLLECT_API_ENDPOINT`). Use the same opt-in prompt and setting as crash reports, and send no personal data: only events like `app_started` (app version, OS) and `mod_installed` (mod id). ksamods.gg is a separate website in the same Umami
+- [ ] Opt-in usage analytics through the self-hosted Umami at `https://insights.ksamods.gg`: a `ureq` POST of custom events to `/api/send` (or the path set in `COLLECT_API_ENDPOINT`). Use the same opt-in prompt and setting as crash reports, and send no personal data: only events like `app_started` (app version, OS) and `mod_installed` (mod id). ksamods.gg is a separate website in the same Umami. The app's website (hostname `desktop.ksamods.gg`) has its ID read at build time from the `KSAMODS_UMAMI_ID` env var (`option_env!`), so it isn't in the repo; a build without it sends nothing
 - [ ] Instances: mod list with enable/disable/pin, launch button, log viewer
 - [ ] Tasks panel that shows the running and finished operations
 - [ ] Toasts for errors; nothing fails silently
@@ -245,6 +246,8 @@ M4 status (2026-12-05), ticked by the owner:
 - Code signing: none (dropped 2026-12-05); releases ship unsigned.
 - Discover: list rows first, with a toggle to a card grid.
 - App layout: a Sidebar for navigation (owner, 2026-12-05).
+- Window chrome: a custom app bar (the kit's `TitleBar`) instead of the OS title bar (owner, 2026-12-05).
+- Umami website ID: from the `KSAMODS_UMAMI_ID` build-time env var, set as a CI secret; never committed (owner, 2026-12-05).
 - Theme: follows the OS, with an override setting.
 - Playtime: process time, with the game log as fallback.
 - Save and vehicle rename: block invalid or taken names; never rename implicitly.
