@@ -1,0 +1,19 @@
+[package]
+name = "ksamods-ops"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish = false
+
+[dependencies]
+ksamods-core.workspace = true
+ksamods-game.workspace = true
+ksamods-index.workspace = true
+ksamods-store.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+ureq.workspace = true
+
+[lints]
+workspace = true

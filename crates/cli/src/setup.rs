@@ -3,8 +3,9 @@
 
 use std::path::PathBuf;
 
+use ksamods_core::loader::Problem;
 use ksamods_core::names::NameProblem;
-use ksamods_game::Game;
+use ksamods_ops::{Error as OpsError, Event, FetchError};
 use ksamods_store::Error;
 use ksamods_store::instance::Instance;
 use ksamods_store::library::Library;
@@ -58,15 +59,8 @@ pub fn describe_name(problem: &NameProblem) -> String {
     .to_string()
 }
 
-pub fn settings_path() -> Result<PathBuf, Reported> {
-    ksamods_store::paths::settings_file()
-        .map_err(|error| fail(t!("error.no_app_dir", error = error)))
-}
-
 pub fn load_settings() -> Result<(Settings, PathBuf), Reported> {
-    let path = settings_path()?;
-    let settings = Settings::load(&path).map_err(store_failed)?;
-    Ok((settings, path))
+    ksamods_ops::env::load_settings().map_err(ops_failed)
 }
 
 pub fn save_settings(settings: &Settings, path: &std::path::Path) -> Result<(), Reported> {
@@ -74,46 +68,14 @@ pub fn save_settings(settings: &Settings, path: &std::path::Path) -> Result<(), 
 }
 
 pub fn library_dir(settings: &Settings) -> Result<PathBuf, Reported> {
-    match &settings.library_dir {
-        Some(dir) => Ok(dir.clone()),
-        None => ksamods_store::paths::default_library_dir()
-            .map_err(|error| fail(t!("error.no_app_dir", error = error))),
-    }
+    ksamods_ops::env::library_dir(settings).map_err(ops_failed)
 }
 
 pub fn library(settings: &Settings) -> Result<Library, Reported> {
-    let profile = ksamods_game::shared_profile_dir();
-    Library::open(library_dir(settings)?, profile.as_deref()).map_err(store_failed)
+    ksamods_ops::env::library(settings).map_err(ops_failed)
 }
 
-/// The game the commands work with: the one set in settings, otherwise the
-/// newest one found. `None` when there's none, or the set folder lost it.
-pub fn game(settings: &Settings) -> Option<Game> {
-    match &settings.game_dir {
-        Some(dir) => Game::open(dir),
-        None => detect().into_iter().next().map(|(_, g)| g),
-    }
-}
-
-/// Every game found, also through the config of a loader installed by hand;
-/// the loaders and their configs come from the cached index, if there is one.
-pub fn detect() -> Vec<(ksamods_game::Found, Game)> {
-    let index = ksamods_store::paths::index_cache_dir()
-        .ok()
-        .and_then(|dir| ksamods_index::Cache::new(dir).read().ok());
-    let hints: Vec<ksamods_game::LoaderHint> = index
-        .iter()
-        .flat_map(|i| &i.listings)
-        .filter_map(|l| {
-            let configure = l.authored.as_ref()?.provides.as_ref()?.configure.clone()?;
-            Some(ksamods_game::LoaderHint {
-                folder: l.id.clone(),
-                configure,
-            })
-        })
-        .collect();
-    ksamods_game::detect_with(&hints)
-}
+pub use ksamods_ops::env::detect;
 
 /// The instance named by `--instance`, or the active one.
 pub fn instance(
@@ -121,8 +83,109 @@ pub fn instance(
     library: &Library,
     name: Option<&str>,
 ) -> Result<Instance, Reported> {
-    let Some(name) = name.or(settings.active_instance.as_deref()) else {
-        return Err(fail(t!("instance.none_active")));
+    ksamods_ops::env::instance(settings, library, name).map_err(ops_failed)
+}
+
+/// Says what went wrong and what to do next.
+pub fn ops_failed(error: OpsError) -> Reported {
+    tracing::error!(%error, "operation failed");
+    match error {
+        OpsError::NoAppDir(error) => fail(t!("error.no_app_dir", error = error)),
+        OpsError::Index(e) => fail(crate::index_cmds::describe(&e)),
+        OpsError::Store(e) => fail(describe(&e)),
+        OpsError::NoActiveInstance => fail(t!("instance.none_active")),
+        OpsError::NotInstalled(id) => fail(t!("plan.b_not_installed", id = id)),
+        OpsError::NoGame => fail(t!("launch.no_game")),
+        OpsError::Fetch(failures) => {
+            for f in &failures {
+                match f {
+                    FetchError::Download { id, error } => eprintln!(
+                        "{}",
+                        t!(
+                            "plan.download_failed",
+                            id = id,
+                            reason = crate::index_cmds::describe(error)
+                        )
+                    ),
+                    FetchError::Unpack { id, error } => {
+                        eprintln!(
+                            "{}",
+                            t!("plan.unpack_failed", id = id, reason = describe(error))
+                        )
+                    }
+                }
+            }
+            fail(t!("plan.fetch_failed"))
+        }
+        OpsError::Loader(problem) => fail(describe_loader(&problem)),
+        OpsError::Launch { loader, error } => {
+            fail(t!("launch.err_prepare", id = loader, reason = error))
+        }
+        OpsError::Running(name) => fail(t!("launch.running", name = name)),
+    }
+}
+
+pub fn describe_loader(p: &Problem) -> String {
+    match p {
+        Problem::TwoLoaders { a, a_by, b, b_by } => {
+            t!("launch.two_loaders", a = a, a_by = a_by, b = b, b_by = b_by)
+        }
+        Problem::NotInIndex { id } if id.is_empty() => t!("launch.no_loader_listed"),
+        Problem::NotInIndex { id } => t!("launch.loader_not_in_index", id = id),
+        Problem::NoRelease { id, range } => t!(
+            "launch.no_loader_release",
+            id = id,
+            min = range.min.as_deref().unwrap_or("-"),
+            max = range.max.as_deref().unwrap_or("-")
+        ),
+        Problem::Undescribed { id } => t!("launch.undescribed", id = id),
+        Problem::NoInstanceSupport { id } => t!("launch.no_instance_support", id = id),
+    }
+    .to_string()
+}
+
+/// Prints progress and side notes from an operation.
+pub fn print_event(event: Event) {
+    let size = |bytes: u64| match bytes {
+        b if b >= 1 << 20 => format!("{:.1} MB", b as f64 / (1 << 20) as f64),
+        b => format!("{} KB", b.div_ceil(1 << 10)),
     };
-    library.instance(name).map_err(store_failed)
+    match event {
+        Event::Downloading {
+            id,
+            version,
+            size: s,
+        } => {
+            println!(
+                "{}",
+                t!(
+                    "plan.downloading",
+                    id = id,
+                    version = version,
+                    size = size(s)
+                )
+            )
+        }
+        Event::Downloaded { .. } => {}
+        Event::IndexStale(reason) => eprintln!("{}", t!("index.stale", reason = reason)),
+        Event::NoGame => eprintln!("{}", t!("plan.no_game")),
+        Event::LoaderPinned { id, version } => {
+            println!("{}", t!("launch.loader_pinned", id = id, version = version))
+        }
+        Event::Settled { minutes } => println!("{}", t!("launch.settled", minutes = minutes)),
+        Event::Started { .. } => {}
+        Event::BrokeOut { id, instances } => {
+            println!(
+                "{}",
+                t!(
+                    "launch.broke_out",
+                    id = id,
+                    instances = instances.join(", ")
+                )
+            )
+        }
+        Event::BreakOutFailed { id, error } => {
+            eprintln!("{}", t!("launch.break_out_failed", id = id, reason = error))
+        }
+    }
 }

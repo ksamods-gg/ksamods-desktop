@@ -13,6 +13,7 @@ ksamods-core = { path = "crates/core" }
 ksamods-index = { path = "crates/index" }
 ksamods-game = { path = "crates/game" }
 ksamods-store = { path = "crates/store" }
+ksamods-ops = { path = "crates/ops" }
 
 gpui-kit = "=0.12.0"
 clap = { version = "4.6", features = ["derive"] }

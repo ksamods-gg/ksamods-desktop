@@ -1,24 +1,18 @@
 //! `install`, `remove`, `enable`, `disable`, `pin`, `unpin` and `mods`.
-//! Every change is planned first (core::resolve), shown, then run.
+//! Every change is planned first (core::resolve), shown, then run; the work
+//! itself is in `ksamods_ops::mods`.
 
-use std::collections::BTreeMap;
-use std::path::PathBuf;
-
-use ksamods_core::model::{DependencyKind, Index, Release};
-use ksamods_core::names;
-use ksamods_core::resolve::{
-    self, Blocker, Choices, Context, Installed, Note, Plan, Step, Want, Why,
-};
+use ksamods_core::model::{DependencyKind, Index};
+use ksamods_core::resolve::{self, Blocker, Choices, Note, Plan, Step, Why};
 use ksamods_index::Policy;
-use ksamods_store::instance::{Instance, ModEntry};
-use ksamods_store::library::{Change, Library};
-use ksamods_store::mod_store;
+use ksamods_ops::mods;
+pub use ksamods_ops::mods::Flag;
+use ksamods_store::instance::ModEntry;
 use rust_i18n::t;
 use serde::Serialize;
 
 use crate::Reported;
-use crate::index_cmds;
-use crate::setup::{self, fail};
+use crate::setup::{self, fail, ops_failed, print_event};
 
 pub struct InstallArgs {
     pub wants: Vec<String>,
@@ -29,269 +23,75 @@ pub struct InstallArgs {
     pub dry_run: bool,
 }
 
-/// What a plan runs against: everything is loaded under the library lock, so
-/// nothing else changes the instance between planning and running.
-struct Session {
-    library: Library,
-    instance: Instance,
-    seed: Option<PathBuf>,
-    game_revision: Option<u64>,
-    channel: ksamods_core::channel::Channel,
-    lock: Option<ksamods_store::library::LibraryLock>,
-}
-
-fn session(instance: Option<&str>, dry_run: bool) -> Result<Session, Reported> {
-    let (settings, _) = setup::load_settings()?;
-    let library = setup::library(&settings)?;
-    let lock = if dry_run {
-        None
+fn policy(offline: bool) -> Policy {
+    if offline {
+        Policy::Offline
     } else {
-        Some(library.lock().map_err(setup::store_failed)?)
-    };
-    let instance = setup::instance(&settings, &library, instance)?;
-    let game = setup::game(&settings);
-    if game.is_none() {
-        eprintln!("{}", t!("plan.no_game"));
+        Policy::IfOlderThan(ksamods_index::MAX_AGE)
     }
-    Ok(Session {
-        seed: game
-            .as_ref()
-            .map(|g| g.dir.join("Content").join("manifest.toml")),
-        game_revision: game.and_then(|g| g.version).map(|v| v.revision),
-        channel: settings.channel,
-        library,
-        instance,
-        lock,
-    })
 }
 
-impl Session {
-    fn installed(&self) -> BTreeMap<String, Installed> {
-        self.instance
-            .file
-            .mods
-            .iter()
-            .map(|(id, m)| {
-                (
-                    id.clone(),
-                    Installed {
-                        version: m.version.clone(),
-                        pinned: m.pinned,
-                    },
-                )
-            })
-            .collect()
+/// Shows the plan and runs it unless it's blocked or a dry run.
+fn show_and_run(
+    mut target: mods::Target,
+    index: &Index,
+    plan: &Plan,
+    dry_run: bool,
+) -> Result<(), Reported> {
+    show_plan(&target.instance.name, plan, index);
+    if !plan.can_run() {
+        return Err(fail(t!("plan.blocked")));
     }
+    if plan.steps.is_empty() {
+        return Ok(());
+    }
+    if dry_run {
+        println!("{}", t!("plan.dry_run"));
+        return Ok(());
+    }
+    target.run(index, plan, &print_event).map_err(ops_failed)?;
+    println!("{}", t!("plan.done", name = target.instance.name));
+    Ok(())
 }
 
 pub fn install(args: InstallArgs, offline: bool) -> Result<(), Reported> {
-    let mut s = session(args.instance.as_deref(), args.dry_run)?;
-    let loaded = index_cmds::open(offline, Policy::IfOlderThan(ksamods_index::MAX_AGE))?;
-    let index = &loaded.index;
-    let installed = s.installed();
-    let ctx = Context {
-        index,
-        installed: &installed,
-        channel: s.channel,
-        game_revision: s.game_revision,
-        os: std::env::consts::OS,
-    };
-    let wants: Vec<Want> = args.wants.iter().map(|w| Want::parse(w)).collect();
+    let target =
+        mods::target(args.instance.as_deref(), !args.dry_run, &print_event).map_err(ops_failed)?;
+    let loaded = ksamods_ops::env::load_index(policy(offline), &print_event).map_err(ops_failed)?;
     let choices = Choices {
         with: args.with,
         without: args.without,
         remove_conflicting: args.remove_conflicting,
     };
-    let plan = resolve::install(&ctx, &wants, &choices);
-    show_plan(&s.instance.name, &plan, index);
-    if !plan.can_run() {
-        return Err(fail(t!("plan.blocked")));
-    }
-    if plan.steps.is_empty() || args.dry_run {
-        if args.dry_run && !plan.steps.is_empty() {
-            println!("{}", t!("plan.dry_run"));
-        }
-        return Ok(());
-    }
+    let plan = target.plan_install(&loaded.index, &mods::wants(&args.wants), &choices);
+    show_and_run(target, &loaded.index, &plan, args.dry_run)
+}
 
-    let fetched = fetch(&s.library, index, &plan)?;
-    let mut changes = Vec::new();
-    for step in &plan.steps {
-        match step {
-            Step::Remove { id, .. } => changes.push(Change::Remove { id: id.clone() }),
-            Step::Install {
-                id, version, why, ..
-            } => {
-                let (from, sha256) = fetched[id].clone();
-                let old = s
-                    .instance
-                    .file
-                    .mods
-                    .iter()
-                    .find(|(k, _)| names::same(k, id))
-                    .map(|(_, m)| m.clone());
-                let entry = ModEntry {
-                    version: version.clone(),
-                    sha256,
-                    enabled: old.as_ref().is_none_or(|o| o.enabled),
-                    pinned: old.as_ref().is_some_and(|o| o.pinned),
-                    dependency: *why != Why::Requested && old.as_ref().is_none_or(|o| o.dependency),
-                    copy: false,
-                };
-                changes.push(Change::Add {
-                    id: id.clone(),
-                    entry,
-                    from,
-                });
-            }
-        }
+pub fn remove(
+    ids: &[String],
+    instance: Option<&str>,
+    dry_run: bool,
+    offline: bool,
+) -> Result<(), Reported> {
+    let target = mods::target(instance, !dry_run, &print_event).map_err(ops_failed)?;
+    let loaded = ksamods_ops::env::load_index(policy(offline), &print_event).map_err(ops_failed)?;
+    let plan = target.plan_remove(&loaded.index, ids);
+    show_and_run(target, &loaded.index, &plan, dry_run)
+}
+
+/// Flips a flag on installed mods; touches no files but the two lists.
+pub fn set_flag(ids: &[String], instance: Option<&str>, flag: Flag) -> Result<(), Reported> {
+    let mut target = mods::target(instance, true, &|_| {}).map_err(ops_failed)?;
+    for (id, version) in target.set_flag(ids, flag).map_err(ops_failed)? {
+        let key = match flag {
+            Flag::Enable => "mods.enabled",
+            Flag::Disable => "mods.disabled",
+            Flag::Pin => "mods.pinned",
+            Flag::Unpin => "mods.unpinned",
+        };
+        println!("{}", t!(key, id = id, version = version));
     }
-    let library = &s.library;
-    library
-        .apply(
-            s.lock.as_ref().expect("locked unless it's a dry run"),
-            &mut s.instance,
-            &changes,
-            s.seed.as_deref(),
-        )
-        .map_err(setup::store_failed)?;
-    println!("{}", t!("plan.done", name = s.instance.name));
     Ok(())
-}
-
-/// Downloads and unpacks every release the plan installs that isn't in the
-/// store yet, in parallel. Returns `id -> (store entry, archive sha256)`.
-fn fetch(
-    library: &Library,
-    index: &Index,
-    plan: &Plan,
-) -> Result<BTreeMap<String, (PathBuf, String)>, Reported> {
-    let store = library.store_dir();
-    let agent = ksamods_index::download::agent();
-    let jobs: Vec<(&str, &Release)> = plan
-        .steps
-        .iter()
-        .filter_map(|s| match s {
-            Step::Install { id, version, .. } => index
-                .listing(id)?
-                .releases
-                .iter()
-                .find(|r| r.version == *version)
-                .map(|r| (id.as_str(), r)),
-            Step::Remove { .. } => None,
-        })
-        .collect();
-
-    let results: Vec<_> = std::thread::scope(|scope| {
-        let handles: Vec<_> = jobs
-            .iter()
-            .map(|(id, release)| {
-                let (store, agent) = (&store, &agent);
-                scope.spawn(move || fetch_one(store, agent, id, release, Unpack::Mod))
-            })
-            .collect();
-        handles
-            .into_iter()
-            .map(|h| h.join().expect("download thread panicked"))
-            .collect()
-    });
-
-    let mut out = BTreeMap::new();
-    let mut failed = false;
-    for ((id, _), result) in jobs.iter().zip(results) {
-        match result {
-            Ok(done) => {
-                out.insert(id.to_string(), done);
-            }
-            Err(message) => {
-                eprintln!("{message}");
-                failed = true;
-            }
-        }
-    }
-    if failed {
-        return Err(fail(t!("plan.fetch_failed")));
-    }
-    Ok(out)
-}
-
-/// How a release unpacks (RFC 0035 rule 9 for the root).
-#[derive(Clone, Copy)]
-pub enum Unpack<'a> {
-    /// The folder named by the id, holding `mod.toml`.
-    Mod,
-    /// The archive root, holding the launch file.
-    Loader { launch: &'a str },
-}
-
-/// Downloads and unpacks one release into `<store>/<id>/<version>-<sha12>`
-/// unless it's there already. Returns that folder and the archive's sha256.
-pub fn fetch_one(
-    store: &std::path::Path,
-    agent: &ureq::Agent,
-    id: &str,
-    release: &Release,
-    unpack: Unpack,
-) -> Result<(PathBuf, String), String> {
-    let (default_root, required) = match unpack {
-        Unpack::Mod => (id, "mod.toml"),
-        Unpack::Loader { launch } => ("", launch),
-    };
-    // RFC 0112: this platform's own archive when there is one that's still up.
-    let platform = release
-        .platform_downloads
-        .get(std::env::consts::OS)
-        .filter(|p| p.unavailable_since.is_none());
-    let (urls, sha256, size): (Vec<&str>, &str, u64) = match platform {
-        Some(p) => (vec![p.url.as_str()], &p.sha256, p.size),
-        None => {
-            let d = &release.download;
-            (
-                std::iter::once(d.url.as_str())
-                    .chain(d.mirrors.iter().map(String::as_str))
-                    .collect(),
-                &d.sha256,
-                d.size,
-            )
-        }
-    };
-    let entry = mod_store::entry_dir(store, id, &release.version, sha256);
-    if entry.join(required).is_file() {
-        return Ok((entry, sha256.to_lowercase()));
-    }
-    println!(
-        "{}",
-        t!(
-            "plan.downloading",
-            id = id,
-            version = release.version,
-            size = size_text(size)
-        )
-    );
-    let archive = store
-        .join(".downloads")
-        .join(format!("{}.zip", sha256.to_lowercase()));
-    ksamods_index::download::fetch(agent, &urls, sha256, &archive).map_err(|e| {
-        tracing::error!(error = %e, mod_id = id, "download failed");
-        t!(
-            "plan.download_failed",
-            id = id,
-            reason = index_cmds::describe(&e)
-        )
-        .to_string()
-    })?;
-    let root = release
-        .install
-        .as_ref()
-        .and_then(|i| i.root.clone())
-        .unwrap_or_else(|| default_root.to_string());
-    let unpacked = mod_store::unpack(&archive, &root, &entry, required);
-    let _ = std::fs::remove_file(&archive);
-    unpacked.map_err(|e| {
-        tracing::error!(error = %e, mod_id = id, "unpack failed");
-        t!("plan.unpack_failed", id = id, reason = setup::describe(&e)).to_string()
-    })?;
-    Ok((entry, sha256.to_lowercase()))
 }
 
 fn size_text(bytes: u64) -> String {
@@ -512,96 +312,6 @@ fn show_plan(instance: &str, plan: &Plan, index: &Index) {
         };
         eprintln!("  x {text}");
     }
-}
-
-pub fn remove(
-    ids: &[String],
-    instance: Option<&str>,
-    dry_run: bool,
-    offline: bool,
-) -> Result<(), Reported> {
-    let mut s = session(instance, dry_run)?;
-    let loaded = index_cmds::open(offline, Policy::IfOlderThan(ksamods_index::MAX_AGE))?;
-    let installed = s.installed();
-    let ctx = Context {
-        index: &loaded.index,
-        installed: &installed,
-        channel: s.channel,
-        game_revision: s.game_revision,
-        os: std::env::consts::OS,
-    };
-    let plan = resolve::remove(&ctx, ids);
-    show_plan(&s.instance.name, &plan, &loaded.index);
-    if !plan.can_run() {
-        return Err(fail(t!("plan.blocked")));
-    }
-    if dry_run {
-        println!("{}", t!("plan.dry_run"));
-        return Ok(());
-    }
-    let changes: Vec<Change> = plan
-        .steps
-        .iter()
-        .filter_map(|step| match step {
-            Step::Remove { id, .. } => Some(Change::Remove { id: id.clone() }),
-            Step::Install { .. } => None,
-        })
-        .collect();
-    let library = &s.library;
-    library
-        .apply(
-            s.lock.as_ref().expect("locked unless it's a dry run"),
-            &mut s.instance,
-            &changes,
-            s.seed.as_deref(),
-        )
-        .map_err(setup::store_failed)?;
-    println!("{}", t!("plan.done", name = s.instance.name));
-    Ok(())
-}
-
-#[derive(Clone, Copy)]
-pub enum Flag {
-    Enable,
-    Disable,
-    Pin,
-    Unpin,
-}
-
-/// Flips a flag on installed mods; touches no files but the two lists.
-pub fn set_flag(ids: &[String], instance: Option<&str>, flag: Flag) -> Result<(), Reported> {
-    let mut s = session(instance, false)?;
-    for id in ids {
-        let Some((name, entry)) = s
-            .instance
-            .file
-            .mods
-            .iter_mut()
-            .find(|(k, _)| names::same(k, id))
-        else {
-            return Err(fail(t!("plan.b_not_installed", id = id)));
-        };
-        match flag {
-            Flag::Enable => entry.enabled = true,
-            Flag::Disable => entry.enabled = false,
-            Flag::Pin => entry.pinned = true,
-            Flag::Unpin => entry.pinned = false,
-        }
-        let key = match flag {
-            Flag::Enable => "mods.enabled",
-            Flag::Disable => "mods.disabled",
-            Flag::Pin => "mods.pinned",
-            Flag::Unpin => "mods.unpinned",
-        };
-        println!("{}", t!(key, id = name, version = entry.version));
-    }
-    s.library
-        .save_mods(
-            s.lock.as_ref().expect("locked unless it's a dry run"),
-            &s.instance,
-            s.seed.as_deref(),
-        )
-        .map_err(setup::store_failed)
 }
 
 #[derive(Serialize)]

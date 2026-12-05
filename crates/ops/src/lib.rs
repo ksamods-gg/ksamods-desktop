@@ -1,0 +1,99 @@
+//! The operations the CLI and the app share: load what a command works on,
+//! plan and run installs and removals, launch and watch the game. Nothing
+//! here prints; results, [`Error`]s and progress [`Event`]s carry data, and
+//! each front end turns them into text in the user's language.
+
+pub mod env;
+pub mod launch;
+pub mod mods;
+
+use std::path::PathBuf;
+
+pub use ksamods_core;
+pub use ksamods_game;
+pub use ksamods_index;
+pub use ksamods_store;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("couldn't find the user folder: {0}")]
+    NoAppDir(std::io::Error),
+    #[error(transparent)]
+    Index(#[from] ksamods_index::Error),
+    #[error(transparent)]
+    Store(#[from] ksamods_store::Error),
+    #[error("no instance is active")]
+    NoActiveInstance,
+    #[error("{0} isn't installed")]
+    NotInstalled(String),
+    #[error("no game install found")]
+    NoGame,
+    /// Some downloads or unpacks failed; nothing was installed.
+    #[error("{} download(s) failed", .0.len())]
+    Fetch(Vec<FetchError>),
+    #[error("loader: {0:?}")]
+    Loader(ksamods_core::loader::Problem),
+    #[error("{loader}: {error}")]
+    Launch {
+        loader: String,
+        error: ksamods_game::loader::LaunchError,
+    },
+    /// The game seems to be running from this instance already.
+    #[error("the game is running from {0}")]
+    Running(String),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum FetchError {
+    #[error("{id}: {error}")]
+    Download {
+        id: String,
+        error: ksamods_index::Error,
+    },
+    #[error("{id}: {error}")]
+    Unpack {
+        id: String,
+        error: ksamods_store::Error,
+    },
+}
+
+/// Progress and side notes while an operation runs.
+#[derive(Debug, Clone)]
+pub enum Event {
+    Downloading {
+        id: String,
+        version: String,
+        size: u64,
+    },
+    Downloaded {
+        id: String,
+    },
+    /// The index refresh failed; the cached copy is used.
+    IndexStale(String),
+    /// No game found, so compatibility can't be checked.
+    NoGame,
+    LoaderPinned {
+        id: String,
+        version: String,
+    },
+    /// An unwatched session was counted from the game log.
+    Settled {
+        minutes: u64,
+    },
+    Started {
+        loader: String,
+        version: String,
+        log: PathBuf,
+    },
+    BrokeOut {
+        id: String,
+        instances: Vec<String>,
+    },
+    BreakOutFailed {
+        id: String,
+        error: String,
+    },
+}
+
+/// Where events go. `Sync` so parallel downloads can report.
+pub type OnEvent<'a> = &'a (dyn Fn(Event) + Sync);

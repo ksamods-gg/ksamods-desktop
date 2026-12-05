@@ -14,6 +14,7 @@ path = "src/main.rs"
 ksamods-game.workspace = true
 ksamods-core.workspace = true
 ksamods-index.workspace = true
+ksamods-ops.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 clap.workspace = true
