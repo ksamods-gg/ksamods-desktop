@@ -227,14 +227,14 @@ M4 status (2026-12-05), ticked by the owner:
 - Store linking: same as Borea (see Data layout).
 - License: PolyForm Noncommercial 1.0.0. The code is source-available, not OSI open source: commercial use is not allowed, and the copyright notice must be kept.
 - Linux: CI-tested, best effort.
-- Repo: local only for now.
+- Repo: https://github.com/ksamods-gg/ksamods-desktop.
 - Name: `ksamods-desktop`; CLI `ksamods`.
 - Async: no tokio. Sync service crates, run from `background_spawn` in the app.
 - Library dir: chosen on first launch, defaulting to local app data (`%LOCALAPPDATA%` / `~/.local/share`). Not Documents, because OneDrive sync clashes with junctions.
 - RFCs: git subtree at `docs/content-manager-design/`.
 - Library lock: `File::try_lock` for each operation that writes; fail fast when it's busy.
 - `instance.toml`: has `format = 1`; refuse files from a newer version.
-- Shipping: installers (cargo-packager or WiX); self-update runs the new installer.
+- Shipping: cargo-packager, every format it makes (NSIS, MSI, .deb, AppImage, Pacman, DMG). Self-update installs itself only from the NSIS installer and the AppImage; the other formats get a link to the release page.
 - Deep links and starting twice: hand over to the running app through localhost TCP with a token.
 - Logs: kept locally, rotated daily, 7 days kept; a panic hook; crash upload is opt-in.
 - Images: our own cache, keyed by sha256.

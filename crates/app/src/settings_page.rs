@@ -7,14 +7,14 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, WindowExt, h_flex, v_flex};
 use gpui_kit::*;
 use ksamods_ops::env;
 use ksamods_ops::ksamods_store::settings::{Settings, Theme as ThemeChoice};
 use rust_i18n::t;
 
 use crate::first_run::PRIVACY_URL;
-use crate::{prefs, telemetry};
+use crate::{prefs, self_update, telemetry};
 
 const THEMES: [ThemeChoice; 3] = [ThemeChoice::System, ThemeChoice::Light, ThemeChoice::Dark];
 
@@ -26,14 +26,64 @@ fn change(window: &mut Window, cx: &mut App, edit: impl FnOnce(&mut Settings)) {
 }
 
 pub struct SettingsPage {
-    _observe: Subscription,
+    _observe: [Subscription; 2],
 }
 
 impl SettingsPage {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
-            _observe: cx.observe_global::<prefs::Prefs>(|_, cx| cx.notify()),
+            _observe: [
+                cx.observe_global::<prefs::Prefs>(|_, cx| cx.notify()),
+                cx.observe_global::<self_update::Updates>(|_, cx| cx.notify()),
+            ],
         }
+    }
+}
+
+impl SettingsPage {
+    fn render_updates(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let updates = self_update::get(cx);
+        let muted = cx.theme().muted_foreground;
+        let version = env!("CARGO_PKG_VERSION");
+        let action = match &updates.release {
+            Some(r) if r.asset.is_some() => Button::new("self-update")
+                .icon(IconName::ArrowUp)
+                .label(t!("prefs.update_to", version = r.version).to_string())
+                .primary()
+                .loading(updates.installing)
+                .disabled(updates.installing)
+                .on_click(|_, window, cx| self_update::install(window, cx)),
+            Some(r) => {
+                let page = r.page.clone();
+                Button::new("release-page")
+                    .icon(IconName::ExternalLink)
+                    .label(t!("prefs.release_page", version = r.version).to_string())
+                    .outline()
+                    .on_click(move |_, _, cx| cx.open_url(&page))
+            }
+            None => Button::new("check-updates")
+                .icon(IconName::RefreshCw)
+                .label(t!("prefs.check_updates").to_string())
+                .outline()
+                .loading(updates.checking)
+                .disabled(updates.checking)
+                .on_click(|_, window, cx| self_update::check(true, window, cx)),
+        };
+        v_flex()
+            .gap_3()
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(t!("prefs.updates").to_string()),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(muted)
+                    .child(t!("prefs.version", version = version).to_string()),
+            )
+            .child(h_flex().child(action))
     }
 }
 
@@ -157,9 +207,7 @@ impl Render for SettingsPage {
                     )
                     .child(hint(t!("prefs.library_hint").to_string())),
             )
-            .child(hint(
-                t!("prefs.version", version = env!("CARGO_PKG_VERSION")).to_string(),
-            ))
+            .child(self.render_updates(cx))
             .overflow_y_scrollbar()
     }
 }

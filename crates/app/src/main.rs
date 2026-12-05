@@ -24,6 +24,7 @@ mod images;
 mod instances;
 mod prefs;
 mod preview;
+mod self_update;
 mod settings_page;
 mod tasks;
 mod telemetry;
@@ -272,12 +273,14 @@ fn main() {
                 ..TitleBar::window_options()
             };
             cx.set_global(prefs::load());
+            cx.set_global(self_update::Updates::default());
             telemetry::app_started(cx);
             if let Some(crash) = &last_crash {
                 telemetry::crash(crash, cx);
             }
             gpui_kit::open_window(options, cx, |window, cx| {
                 prefs::apply_theme(window, cx);
+                self_update::check(false, window, cx);
                 cx.new(|cx| Shell::new(logs_dir, last_crash, window, cx))
             })
             .expect("failed to open window");

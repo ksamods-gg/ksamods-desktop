@@ -3,6 +3,7 @@
 //! here prints; results, [`Error`]s and progress [`Event`]s carry data, and
 //! [`text`] words them the same way for both front ends.
 
+pub mod app_update;
 pub mod env;
 pub mod instances;
 pub mod launch;

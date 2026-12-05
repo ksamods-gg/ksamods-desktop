@@ -10,6 +10,7 @@ mod instance_cmds;
 mod launch_cmds;
 mod mod_cmds;
 mod pack_cmds;
+mod self_cmds;
 mod setup;
 
 rust_i18n::i18n!("../../locales", fallback = "en");
@@ -128,6 +129,11 @@ enum Command {
         detach: bool,
         #[arg(last = true, help = t!("cli.launch_args").to_string())]
         args: Vec<String>,
+    },
+    #[command(about = t!("cli.self_update").to_string())]
+    SelfUpdate {
+        #[arg(long, help = t!("cli.self_update_check").to_string())]
+        check: bool,
     },
     #[command(about = t!("cli.mods").to_string())]
     Mods {
@@ -346,6 +352,7 @@ fn main() -> ExitCode {
             detach,
             args,
         } => launch_cmds::launch(target.instance.as_deref(), &args, detach, cli.offline),
+        Command::SelfUpdate { check } => self_cmds::self_update(check),
         Command::Mods { target, json } => mod_cmds::list(target.instance.as_deref(), json),
     };
     match result {
