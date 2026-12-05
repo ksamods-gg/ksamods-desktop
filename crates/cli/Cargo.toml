@@ -11,6 +11,7 @@ name = "ksamods"
 path = "src/main.rs"
 
 [dependencies]
+ksamods-game.workspace = true
 ksamods-core.workspace = true
 ksamods-index.workspace = true
 serde.workspace = true

@@ -90,7 +90,16 @@ struct SearchHit<'a> {
     downloads: Option<u64>,
 }
 
-pub fn search(query: &str, channel: Channel, json: bool, offline: bool) -> Result<(), Reported> {
+pub fn search(
+    query: &str,
+    channel: Option<Channel>,
+    json: bool,
+    offline: bool,
+) -> Result<(), Reported> {
+    let channel = match channel {
+        Some(c) => c,
+        None => crate::setup::load_settings()?.0.channel,
+    };
     let loaded = open(offline, Policy::IfOlderThan(ksamods_index::MAX_AGE))?;
     let hits = search::search(&loaded.index, query);
 

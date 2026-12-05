@@ -1,0 +1,178 @@
+//! `game` and `settings`.
+
+use std::path::PathBuf;
+
+use ksamods_core::channel::Channel;
+use ksamods_game::{Found, Game};
+use rust_i18n::t;
+use serde::Serialize;
+
+use crate::Reported;
+use crate::setup::{self, fail};
+
+fn describe_game(game: &Game) -> String {
+    let version = game
+        .version
+        .as_ref()
+        .map(ToString::to_string)
+        .or_else(|| game.raw_version.clone())
+        .unwrap_or_else(|| t!("game.unknown_build").into());
+    format!("{}  {}", version, game.dir.display())
+}
+
+#[derive(Serialize)]
+struct GameJson {
+    configured: Option<PathBuf>,
+    configured_is_game: Option<bool>,
+    using: Option<Game>,
+    detected: Vec<DetectedJson>,
+}
+
+#[derive(Serialize)]
+struct DetectedJson {
+    found_by: Found,
+    #[serde(flatten)]
+    game: Game,
+}
+
+pub fn game(json: bool) -> Result<(), Reported> {
+    let (settings, _) = setup::load_settings()?;
+    let detected = ksamods_game::detect();
+    let configured = settings.game_dir.as_deref();
+    let configured_game = configured.and_then(Game::open);
+    let using = match configured {
+        Some(_) => configured_game.clone(),
+        None => detected.first().map(|(_, g)| g.clone()),
+    };
+
+    if json {
+        let out = GameJson {
+            configured: settings.game_dir.clone(),
+            configured_is_game: configured.map(|_| configured_game.is_some()),
+            using,
+            detected: detected
+                .into_iter()
+                .map(|(found_by, game)| DetectedJson { found_by, game })
+                .collect(),
+        };
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&out).expect("serializes")
+        );
+        return Ok(());
+    }
+
+    match (configured, &configured_game) {
+        (Some(_), Some(game)) => println!(
+            "{}",
+            t!("game.using_configured", game = describe_game(game))
+        ),
+        (Some(dir), None) => println!("{}", t!("game.configured_missing", dir = dir.display())),
+        (None, _) => match &using {
+            Some(game) => println!("{}", t!("game.using_detected", game = describe_game(game))),
+            None => println!("{}", t!("game.none")),
+        },
+    }
+    if !detected.is_empty() {
+        println!();
+        println!("{}", t!("game.detected_heading"));
+        for (found, game) in &detected {
+            let by = match found {
+                Found::Installer => t!("game.by_installer"),
+                Found::Ahwoo => t!("game.by_ahwoo"),
+            };
+            println!("  {}  ({by})", describe_game(game));
+        }
+    }
+    Ok(())
+}
+
+pub enum Key {
+    Game,
+    Library,
+    Channel,
+}
+
+pub fn settings_show(json: bool) -> Result<(), Reported> {
+    let (settings, path) = setup::load_settings()?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&settings).expect("serializes")
+        );
+        return Ok(());
+    }
+    let unset = t!("settings.unset");
+    let library = setup::library_dir(&settings)?;
+    println!("{}", t!("settings.file", path = path.display()));
+    println!(
+        "  game      {}",
+        settings.game_dir.as_ref().map_or_else(
+            || t!("settings.detect").to_string(),
+            |d| d.display().to_string()
+        )
+    );
+    println!("  library   {}", library.display());
+    println!(
+        "  instance  {}",
+        settings.active_instance.as_deref().unwrap_or(&unset)
+    );
+    println!("  channel   {}", settings.channel);
+    Ok(())
+}
+
+pub fn settings_set(key: Key, value: &str) -> Result<(), Reported> {
+    let (mut settings, path) = setup::load_settings()?;
+    match key {
+        Key::Game => {
+            let dir = absolute(value)?;
+            let Some(game) = Game::open(&dir) else {
+                return Err(fail(t!("settings.not_a_game", dir = dir.display())));
+            };
+            println!("{}", t!("settings.game_set", game = describe_game(&game)));
+            settings.game_dir = Some(dir);
+        }
+        Key::Library => {
+            let dir = absolute(value)?;
+            // Validates the location (not inside the game's profile) before saving.
+            let profile = ksamods_game::shared_profile_dir();
+            ksamods_store::library::Library::open(&dir, profile.as_deref())
+                .map_err(setup::store_failed)?;
+            let old = setup::library_dir(&settings)?;
+            println!("{}", t!("settings.library_set", dir = dir.display()));
+            if old != dir && old.join("instances").is_dir() {
+                println!("{}", t!("settings.library_not_moved", old = old.display()));
+            }
+            settings.library_dir = Some(dir);
+            settings.active_instance = None;
+        }
+        Key::Channel => {
+            let channel: Channel = value
+                .parse()
+                .map_err(|_| fail(t!("settings.bad_channel", value = value)))?;
+            println!("{}", t!("settings.channel_set", channel = channel));
+            settings.channel = channel;
+        }
+    }
+    setup::save_settings(&settings, &path)
+}
+
+pub fn settings_unset(key: Key) -> Result<(), Reported> {
+    let (mut settings, path) = setup::load_settings()?;
+    match key {
+        Key::Game => settings.game_dir = None,
+        Key::Library => {
+            settings.library_dir = None;
+            settings.active_instance = None;
+        }
+        Key::Channel => settings.channel = Channel::default(),
+    }
+    setup::save_settings(&settings, &path)?;
+    println!("{}", t!("settings.unset_done"));
+    Ok(())
+}
+
+fn absolute(value: &str) -> Result<PathBuf, Reported> {
+    std::path::absolute(value)
+        .map_err(|error| fail(t!("settings.bad_path", path = value, error = error)))
+}

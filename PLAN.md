@@ -125,12 +125,12 @@ M0 spike findings (2026-12-05, Windows 11, gpui-kit 0.12.0):
 - Linux is untested; it needs CI or a Linux machine.
  
 ### M1 — Read the index (CLI only)
-- [ ] Types for listing, release, dependency and pack, following the RFCs
-- [ ] Fetch and cache index.json; refresh with ETag / If-Modified-Since; reject an unknown `snapshot_version`. Refresh on start, on demand (`ksamods refresh` / a Refresh button), and before any install or update plan if the cache is older than 15 minutes; `--offline` skips the check. Don't refresh on a timer
-- [ ] `ksamods search <query>`, `ksamods show <mod-id>`, `--json` on every read command
-- [ ] Release channels from `release_status`: stable / testing / dev
+- [x] Types for listing, release, dependency and pack, following the RFCs
+- [x] Fetch and cache index.json; refresh with ETag / If-Modified-Since; reject an unknown `snapshot_version`. Refresh on start, on demand (`ksamods refresh` / a Refresh button), and before any install or update plan if the cache is older than 15 minutes; `--offline` skips the check. Don't refresh on a timer
+- [x] `ksamods search <query>`, `ksamods show <mod-id>`, `--json` on every read command
+- [x] Release channels from `release_status`: stable / testing / dev
 
-M1 status (2026-12-05), not yet ticked; waiting for the owner:
+M1 status (2026-12-05), ticked by the owner:
 - Types live in `core::model`; parsing, the HTTP client and the cache live in `index`. Each listing and pack is parsed on its own, so one this client can't read goes to `Index::unreadable` instead of failing the whole index. All 63 entries in the live index parse.
 - Unknown values for `type`, `release_status`, dependency `kind` and index state become `Unknown` instead of an error (RFC 0031).
 - The cache is in `<app dir>/cache/index/` (`index.json` + `index.meta.json`) and is written atomically. A new download is parsed before it replaces the cache. Refresh is a conditional GET (`If-None-Match` / `If-Modified-Since`); a test with a local HTTP server checks the 304 path.
@@ -142,6 +142,12 @@ M1 status (2026-12-05), not yet ticked; waiting for the owner:
 - [ ] Read the installed game build
 - [ ] `instance create | list | rename | delete | activate`
 - [ ] Never touch the game's own profile in Documents/My Games
+
+M2 status (2026-12-05), not ticked yet:
+- Detection finds both installs on this machine (Ahwoo 2026.11.25.5949, installer 2026.10.13.5602), newest first. The build comes from KSA.dll's FileVersion. Linux detection is written but untested.
+- "The game folder a found loader is configured with" is left for M4, when loaders are handled.
+- `settings show | set | unset` (game, library, channel) are added; the channel setting is now the default for `search`.
+- Instances live in `<library>/instances/<name>` with `instance.toml` (format 1). Every change takes the library lock. A library inside the game's profile folder is refused.
  
 ### M3 — Install, resolve, remove
 - [ ] Dependency resolver in `core`, using the kinds in RFC 0031: `required`, `optional`, `recommends` (pre-selected but can be deselected), `suggests`, `conflict` (with optional bounds), and `any_of`. Game-build compatibility per RFC 0017 (warn; only "incompatible" blocks)

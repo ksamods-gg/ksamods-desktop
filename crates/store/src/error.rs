@@ -1,0 +1,41 @@
+use std::path::PathBuf;
+
+use ksamods_core::names::NameProblem;
+
+/// Store failures. Each variant carries the data the binaries need to say
+/// what happened and what to do next in the user's language.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("couldn't read or write {path}: {source}")]
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("{path} isn't valid: {message}")]
+    Invalid { path: PathBuf, message: String },
+    #[error(
+        "{path} was written by a newer version (format {found}, this one reads up to {supported})"
+    )]
+    NewerFormat {
+        path: PathBuf,
+        found: u32,
+        supported: u32,
+    },
+    #[error("another ksamods operation is using the library at {path}")]
+    Locked { path: PathBuf },
+    #[error("invalid name: {0:?}")]
+    Name(NameProblem),
+    #[error("an instance named {0} already exists")]
+    InstanceExists(String),
+    #[error("no instance named {0}")]
+    NoInstance(String),
+    #[error("{library} is inside the game's own profile folder {profile}")]
+    InsideSharedProfile { library: PathBuf, profile: PathBuf },
+}
+
+impl Error {
+    pub(crate) fn io(path: impl Into<PathBuf>) -> impl FnOnce(std::io::Error) -> Error {
+        let path = path.into();
+        move |source| Error::Io { path, source }
+    }
+}

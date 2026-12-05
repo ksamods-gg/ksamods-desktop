@@ -3945,6 +3945,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "ksamods-core",
+ "ksamods-game",
  "ksamods-index",
  "ksamods-store",
  "rust-i18n",
@@ -3976,6 +3977,13 @@ dependencies = [
 [[package]]
 name = "ksamods-game"
 version = "0.1.0"
+dependencies = [
+ "directories",
+ "ksamods-core",
+ "serde",
+ "serde_json",
+ "tracing",
+]
 
 [[package]]
 name = "ksamods-index"
@@ -3993,6 +4001,10 @@ name = "ksamods-store"
 version = "0.1.0"
 dependencies = [
  "directories",
+ "ksamods-core",
+ "serde",
+ "thiserror 2.0.21",
+ "toml 1.2.3+spec-1.1.0",
  "tracing",
  "tracing-appender",
  "tracing-subscriber",

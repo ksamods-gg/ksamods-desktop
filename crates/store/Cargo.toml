@@ -7,6 +7,10 @@ license-file.workspace = true
 publish = false
 
 [dependencies]
+ksamods-core.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+toml.workspace = true
 directories.workspace = true
 tracing.workspace = true
 tracing-appender.workspace = true

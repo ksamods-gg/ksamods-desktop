@@ -7,7 +7,11 @@ const APP_DIR: &str = "ksamods-desktop";
 ///
 /// `%LOCALAPPDATA%\ksamods-desktop` on Windows (not Roaming: the index cache and
 /// logs must not sync), `~/.local/share/ksamods-desktop` on Linux.
+/// `KSAMODS_APP_DIR` overrides it (tests, portable setups).
 pub fn app_dir() -> io::Result<PathBuf> {
+    if let Some(dir) = std::env::var_os("KSAMODS_APP_DIR").filter(|d| !d.is_empty()) {
+        return Ok(PathBuf::from(dir));
+    }
     directories::BaseDirs::new()
         .map(|dirs| dirs.data_local_dir().join(APP_DIR))
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no home directory found"))
@@ -24,4 +28,8 @@ pub fn default_library_dir() -> io::Result<PathBuf> {
 
 pub fn index_cache_dir() -> io::Result<PathBuf> {
     Ok(app_dir()?.join("cache").join("index"))
+}
+
+pub fn settings_file() -> io::Result<PathBuf> {
+    Ok(app_dir()?.join("settings.toml"))
 }

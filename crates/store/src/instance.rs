@@ -1,0 +1,131 @@
+//! `instance.toml`: what ksamods knows about one instance. The game's own
+//! `manifest.toml` is rewritten by the game and can't hold this (see
+//! research/ksa-mod-loading.md).
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::Error;
+use crate::fsutil::write_atomic;
+
+pub const FILE_NAME: &str = "instance.toml";
+/// The format this version writes and reads. Older formats get a migration
+/// here when the format changes; newer ones are refused.
+pub const FORMAT: u32 = 1;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InstanceFile {
+    pub format: u32,
+    /// Unix seconds.
+    #[serde(default)]
+    pub created_at: u64,
+    /// The loader this instance launches through, pinned (M4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loader: Option<LoaderPin>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub launch_args: Vec<String>,
+    #[serde(default)]
+    pub playtime_secs: u64,
+    /// Unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_played: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LoaderPin {
+    pub id: String,
+    pub version: String,
+}
+
+impl InstanceFile {
+    pub fn new(created_at: u64) -> Self {
+        Self {
+            format: FORMAT,
+            created_at,
+            loader: None,
+            launch_args: Vec::new(),
+            playtime_secs: 0,
+            last_played: None,
+        }
+    }
+
+    pub fn load(path: &Path) -> Result<InstanceFile, Error> {
+        let text = std::fs::read_to_string(path).map_err(Error::io(path))?;
+        let invalid = |e: toml::de::Error| Error::Invalid {
+            path: path.to_path_buf(),
+            message: e.to_string(),
+        };
+
+        // Read the format alone first, so a newer file is refused with a clear
+        // reason rather than failing on a field this version doesn't know.
+        #[derive(Deserialize)]
+        struct Header {
+            format: u32,
+        }
+        let header: Header = toml::from_str(&text).map_err(invalid)?;
+        if header.format > FORMAT {
+            return Err(Error::NewerFormat {
+                path: path.to_path_buf(),
+                found: header.format,
+                supported: FORMAT,
+            });
+        }
+        toml::from_str(&text).map_err(invalid)
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), Error> {
+        let text = toml::to_string_pretty(self).expect("instance file serializes");
+        write_atomic(path, text.as_bytes())
+    }
+}
+
+/// An instance folder: its root is what the loader gets as the game's
+/// Documents profile (RFC 0049), so it holds `mods/`, saves and settings.
+#[derive(Debug, Clone)]
+pub struct Instance {
+    pub name: String,
+    pub dir: PathBuf,
+    pub file: InstanceFile,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("ksamods-instfile-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir.join(FILE_NAME)
+    }
+
+    #[test]
+    fn round_trips() {
+        let path = temp("rt");
+        let mut file = InstanceFile::new(1_700_000_000);
+        file.loader = Some(LoaderPin {
+            id: "StarMap".into(),
+            version: "0.5.4".into(),
+        });
+        file.save(&path).unwrap();
+        assert_eq!(InstanceFile::load(&path).unwrap(), file);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn refuses_a_newer_format_even_with_unknown_fields() {
+        let path = temp("newer");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "format = 2\n[mods.weird]\nshape = true\n").unwrap();
+        assert!(matches!(
+            InstanceFile::load(&path),
+            Err(Error::NewerFormat {
+                found: 2,
+                supported: 1,
+                ..
+            })
+        ));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+}
