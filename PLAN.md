@@ -201,8 +201,8 @@ M4 status (2026-12-05), ticked by the owner:
 - [x] Self-update from GitHub releases: download the new installer, check its sha256, and run it. Keep the previous installer in the config dir as the rollback
  
 ### M7 — Bring in existing setups
-- [ ] Import the game's shared profile into a new instance (copies the mods; load order and enabled state preserved)
-- [ ] Scan for unmanaged mod folders; adopt them by matching archive hashes to index releases
+- [x] Import the game's shared profile into a new instance (copies the mods; load order and enabled state preserved)
+- [x] Scan for unmanaged mod folders; adopt them by matching archive hashes to index releases
  
 ### M8 — Saves, vehicles and ksamods.gg integration
 - [ ] Automatic backups before risky operations (update, pack update, remove, loader change): zip the instance's saves, vehicles and `instance.toml`. Mods are not backed up, since they come back from the store or the index. Restore and delete. Keep the newest 5 per instance (a setting)
