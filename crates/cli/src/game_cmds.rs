@@ -37,7 +37,7 @@ struct DetectedJson {
 
 pub fn game(json: bool) -> Result<(), Reported> {
     let (settings, _) = setup::load_settings()?;
-    let detected = ksamods_game::detect();
+    let detected = setup::detect();
     let configured = settings.game_dir.as_deref();
     let configured_game = configured.and_then(Game::open);
     let using = match configured {
@@ -80,6 +80,7 @@ pub fn game(json: bool) -> Result<(), Reported> {
             let by = match found {
                 Found::Installer => t!("game.by_installer"),
                 Found::Ahwoo => t!("game.by_ahwoo"),
+                Found::Loader => t!("game.by_loader"),
             };
             println!("  {}  ({by})", describe_game(game));
         }

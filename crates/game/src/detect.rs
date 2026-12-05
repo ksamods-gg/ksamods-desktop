@@ -1,18 +1,37 @@
 //! Where the game might be installed, the way Borea looks (behaviour, not
 //! code): the uninstall entries of the game's installer and of the Ahwoo
-//! client on Windows, the Ahwoo client's manifest on Linux.
+//! client on Windows, the Ahwoo client's manifest on Linux, and the game path
+//! in the config of a loader installed by hand.
 
 use std::path::{Path, PathBuf};
 
+use ksamods_core::model::Configure;
+
 use crate::{Found, Game};
+
+/// A loader that may be installed by hand, from its listing: the folder name
+/// its installer uses and its config (RFC 0035 `[provides.configure]`).
+pub struct LoaderHint {
+    pub folder: String,
+    pub configure: Configure,
+}
 
 /// The Ahwoo client's package id for KSA; also the manifest file name on Linux.
 const AHWOO_PACKAGE: &str = "019f01fc-623a-773f-8d70-f0177b16a20c";
 
 /// Every game folder found, newest build first, each folder once.
 pub fn detect() -> Vec<(Found, Game)> {
+    detect_with(&[])
+}
+
+/// Like [`detect`], also asking the loaders in `hints` where the game is.
+pub fn detect_with(hints: &[LoaderHint]) -> Vec<(Found, Game)> {
     let mut found: Vec<(Found, Game)> = Vec::new();
-    for (source, dir) in candidates() {
+    let from_loaders = loader_folders(hints)
+        .into_iter()
+        .filter_map(|(dir, cfg)| crate::loader::configured_game_dir(&dir, cfg))
+        .map(|dir| (Found::Loader, dir));
+    for (source, dir) in candidates().into_iter().chain(from_loaders) {
         let Some(game) = Game::open(&dir) else {
             tracing::debug!(dir = %dir.display(), "candidate holds no game");
             continue;
@@ -24,6 +43,30 @@ pub fn detect() -> Vec<(Found, Game)> {
     }
     found.sort_by_key(|(_, g)| std::cmp::Reverse(g.version.as_ref().map(|v| v.revision)));
     found
+}
+
+/// Where an installer puts a loader: `Program Files` (both views) on
+/// Windows. On Linux a hand install has no standard place.
+fn loader_folders(hints: &[LoaderHint]) -> Vec<(PathBuf, &Configure)> {
+    let bases: Vec<PathBuf> = if cfg!(windows) {
+        ["ProgramFiles", "ProgramFiles(x86)"]
+            .iter()
+            .filter_map(std::env::var_os)
+            .map(PathBuf::from)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut out = Vec::new();
+    for hint in hints {
+        for base in &bases {
+            let dir = base.join(&hint.folder);
+            if dir.join(&hint.configure.file).is_file() {
+                out.push((dir, &hint.configure));
+            }
+        }
+    }
+    out
 }
 
 fn canonical(dir: &Path) -> PathBuf {

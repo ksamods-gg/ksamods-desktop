@@ -4,6 +4,7 @@
 pub mod channel;
 pub mod compat;
 pub mod game_version;
+pub mod loader;
 pub mod model;
 pub mod names;
 pub mod resolve;

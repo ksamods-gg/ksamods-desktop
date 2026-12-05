@@ -26,6 +26,11 @@ pub fn default_library_dir() -> io::Result<PathBuf> {
     Ok(app_dir()?.join("library"))
 }
 
+/// Installed loaders: `<id>/<version>-<sha12>/`, shared by every instance.
+pub fn loaders_dir() -> io::Result<PathBuf> {
+    Ok(app_dir()?.join("loaders"))
+}
+
 pub fn index_cache_dir() -> io::Result<PathBuf> {
     Ok(app_dir()?.join("cache").join("index"))
 }

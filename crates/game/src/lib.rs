@@ -1,7 +1,9 @@
-//! The game install: find it, check it, read its build. Later: loaders,
-//! launch and logs.
+//! The game install: find it, check it, read its build; start it through a
+//! loader for an instance and read what the session logged.
 
 mod detect;
+pub mod loader;
+pub mod logs;
 mod version;
 
 use std::path::{Path, PathBuf};
@@ -9,7 +11,7 @@ use std::path::{Path, PathBuf};
 use ksamods_core::game_version::GameVersion;
 use serde::Serialize;
 
-pub use detect::detect;
+pub use detect::{LoaderHint, detect, detect_with};
 pub use version::read_file_version;
 
 const GAME_ASSEMBLY: &str = "KSA.dll";
@@ -27,6 +29,8 @@ pub enum Found {
     Installer,
     /// The Ahwoo client.
     Ahwoo,
+    /// The config of a loader installed by hand.
+    Loader,
 }
 
 #[derive(Debug, Clone, Serialize)]

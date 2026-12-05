@@ -187,7 +187,7 @@ fn fetch(
             .iter()
             .map(|(id, release)| {
                 let (store, agent) = (&store, &agent);
-                scope.spawn(move || fetch_one(store, agent, id, release))
+                scope.spawn(move || fetch_one(store, agent, id, release, Unpack::Mod))
             })
             .collect();
         handles
@@ -215,12 +215,28 @@ fn fetch(
     Ok(out)
 }
 
-fn fetch_one(
+/// How a release unpacks (RFC 0035 rule 9 for the root).
+#[derive(Clone, Copy)]
+pub enum Unpack<'a> {
+    /// The folder named by the id, holding `mod.toml`.
+    Mod,
+    /// The archive root, holding the launch file.
+    Loader { launch: &'a str },
+}
+
+/// Downloads and unpacks one release into `<store>/<id>/<version>-<sha12>`
+/// unless it's there already. Returns that folder and the archive's sha256.
+pub fn fetch_one(
     store: &std::path::Path,
     agent: &ureq::Agent,
     id: &str,
     release: &Release,
+    unpack: Unpack,
 ) -> Result<(PathBuf, String), String> {
+    let (default_root, required) = match unpack {
+        Unpack::Mod => (id, "mod.toml"),
+        Unpack::Loader { launch } => ("", launch),
+    };
     // RFC 0112: this platform's own archive when there is one that's still up.
     let platform = release
         .platform_downloads
@@ -240,7 +256,7 @@ fn fetch_one(
         }
     };
     let entry = mod_store::entry_dir(store, id, &release.version, sha256);
-    if entry.join("mod.toml").is_file() {
+    if entry.join(required).is_file() {
         return Ok((entry, sha256.to_lowercase()));
     }
     println!(
@@ -268,8 +284,8 @@ fn fetch_one(
         .install
         .as_ref()
         .and_then(|i| i.root.clone())
-        .unwrap_or_else(|| id.to_string());
-    let unpacked = mod_store::unpack(&archive, &root, &entry);
+        .unwrap_or_else(|| default_root.to_string());
+    let unpacked = mod_store::unpack(&archive, &root, &entry, required);
     let _ = std::fs::remove_file(&archive);
     unpacked.map_err(|e| {
         tracing::error!(error = %e, mod_id = id, "unpack failed");

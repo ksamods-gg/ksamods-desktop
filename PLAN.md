@@ -169,7 +169,18 @@ M3 status (2026-12-05), ticked by the owner:
 - [ ] Capture the game log; detect a failed launch or crash and name the mod responsible where the log shows it
 - [ ] Playtime and last played: process start to exit for launches the app watches. If the app wasn't watching the whole session (closed mid-game, or it crashed), save the start time and settle it from the game log on the next start. Launches under 1 minute don't count
  
+M4 status (2026-12-05), not ticked yet:
+- Loaders are driven entirely by their listings, so StarMap and Oxidizer both work with no loader-specific code: `[provides].launch` and `[provides.platform]` (RFC 0067, e.g. `dotnet StarMap.dll` on Linux), `[provides.configure]` for the game path (JSON or TOML, other keys kept), `[provides.instance]` for `-InstancePath` and the variable (RFC 0049). A loader that can't take an instance is refused rather than started on the shared profile.
+- The loader comes from the enabled mods' `loader` bounds (two different loaders stop with a message); with no code mods, the loader the most listings use. It's installed into `<app dir>/loaders/<id>/<version>-<sha12>/` and pinned in `instance.toml`; the pin holds until a mod's bounds rule it out.
+- `ksamods launch [--instance] [--detach] [-- ARGS]` and `ksamods instance args <name> [ARGS]` (saved per instance). The loader's console goes to `<instance>/Logs/ksamods-launch.log`.
+- After the game closes: playtime (sessions under 1 minute don't count), and a crash or failed start is explained from the game's own `*.abnormal-exit.log`, the loader's output and the mods' own logs. A mod is named only when a failure line spells out its id or it's the mod's own log, with a note that this points at the mod but doesn't prove the cause.
+- A session the app didn't watch to the end (`--detach`, or ksamods closed) is settled at the next launch from the game log's last write. A launch is refused while the instance's game log was written in the last minute.
+- From M3: store entries get a snapshot when unpacked; one the game changed is broken out after the session (every linking instance gets a private copy, the entry leaves the store). From M2: `game` also finds the game through a hand-installed loader's config in `Program Files`.
+- Tested on Windows against a fake game folder (StarMap downloaded, configured, started with the instance path; its failure reported). Not yet run with the real game, and Linux is untested.
+- Not done: the "linking off" setting (Data layout), and blocking installs while the game runs from that instance.
+
 ### M5 — Desktop app v1
+- [ ] App shell: a Sidebar (the kit's `gpui_kit::component::sidebar`, in gpui-component 0.12.0) for navigation (Discover, Instances, Tasks, Settings), with the selected page beside it
 - [ ] Discover: search, filters (hide installed, hide incompatible), mod page with description, images and sizes
 - [ ] Image cache: fetch with `ureq` in `background_spawn`, check the sha256 from the index, and store as `<config>/cache/images/<sha256>`. Show from the file path. Only rows on screen request images. Delete cached files unused for 30 days. Add thumbnails (`image` crate) only if the M0 spike stutters
 - [ ] Opt-in crash reports, sent to Umami as a `crash` custom event with: app version, OS, panic location (`file:line`), the panic message (truncated, usernames removed from paths) and a short hash of the backtrace so identical crashes can be grouped. The full backtrace stays in the local log; Umami can't hold stack traces. No `sentry` crate
@@ -204,7 +215,7 @@ M3 status (2026-12-05), ticked by the owner:
  
 ## Open questions
  
-- [ ] Which mod loaders to support at launch, and how each one is told which data dir to use. The index lists two `mod-loader` listings: **StarMap** (used by 47 mods) and **Oxidizer** (1 mod; runs Rust and Rhai mods). Borea only knows StarMap (`Borea.Core/ModLoaders/LoaderProfiles.cs`). Owner is checking.
+- [ ] Which mod loaders to support at launch, and how each one is told which data dir to use. **Status:** M4 supports any loader whose listing fills in `[provides]`; both do today. The index lists two `mod-loader` listings: **StarMap** (used by 47 mods) and **Oxidizer** (1 mod; runs Rust and Rhai mods). Borea only knows StarMap (`Borea.Core/ModLoaders/LoaderProfiles.cs`). Owner is checking.
 - [ ] Privacy note covering crash reports and analytics (what is sent, where it goes, how to turn it off)
 - [ ] Whether GPUI Kit is stable enough on Windows and Linux. The M0 spikes answer this; if they fail, rethink the UI before M5
 - [ ] Which GPUI Kit components cover Discover (grid of cards), mod page (Markdown description) and log viewer. Check the kit's component gallery
@@ -233,6 +244,7 @@ M3 status (2026-12-05), ticked by the owner:
 - Consent: asked on the first-run screen, with two separate checkboxes, both off.
 - Code signing: none (dropped 2026-12-05); releases ship unsigned.
 - Discover: list rows first, with a toggle to a card grid.
+- App layout: a Sidebar for navigation (owner, 2026-12-05).
 - Theme: follows the OS, with an override setting.
 - Playtime: process time, with the game log as fallback.
 - Save and vehicle rename: block invalid or taken names; never rename implicitly.

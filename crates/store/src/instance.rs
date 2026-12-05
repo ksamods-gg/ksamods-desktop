@@ -31,6 +31,10 @@ pub struct InstanceFile {
     /// Unix seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_played: Option<u64>,
+    /// Set while the game runs from this instance; a marker left behind (the
+    /// app closed or crashed mid-game) is settled from the game log later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<Session>,
     /// Installed mods by listing id, which is also the folder name in `mods/`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub mods: BTreeMap<String, ModEntry>,
@@ -54,6 +58,12 @@ pub struct ModEntry {
     pub copy: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Session {
+    /// Unix seconds.
+    pub started_at: u64,
+}
+
 fn yes() -> bool {
     true
 }
@@ -73,6 +83,7 @@ impl InstanceFile {
             launch_args: Vec::new(),
             playtime_secs: 0,
             last_played: None,
+            session: None,
             mods: BTreeMap::new(),
         }
     }

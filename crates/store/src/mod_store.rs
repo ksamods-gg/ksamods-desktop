@@ -16,10 +16,12 @@ pub fn entry_dir(store: &Path, id: &str, version: &str, sha256: &str) -> PathBuf
     store.join(id).join(format!("{version}-{sha12}"))
 }
 
-/// Unpacks the `root` folder of a zip archive into `dest`, which must not
-/// exist yet. Works in a hidden folder beside `dest` and renames it into
-/// place, so `dest` is either complete or absent.
-pub fn unpack(archive: &Path, root: &str, dest: &Path) -> Result<(), Error> {
+/// Unpacks the `root` folder of a zip archive (the whole archive when `root`
+/// is empty) into `dest`, which must not exist yet, and records its
+/// snapshot. `required` is a file that must be in it (`mod.toml` for a mod,
+/// the launch file for a loader, RFC 0035 rule 3). Works in a hidden folder
+/// beside `dest` and renames it into place, so `dest` is complete or absent.
+pub fn unpack(archive: &Path, root: &str, dest: &Path, required: &str) -> Result<(), Error> {
     let invalid = |message: String| Error::Invalid {
         path: archive.to_path_buf(),
         message,
@@ -66,21 +68,78 @@ pub fn unpack(archive: &Path, root: &str, dest: &Path) -> Result<(), Error> {
         if !found {
             return Err(invalid(format!("it has no folder \"{}\"", root.display())));
         }
-        if !staging.join("mod.toml").is_file() {
+        if !staging.join(required).is_file() {
             return Err(invalid(format!(
-                "\"{}\" in it has no mod.toml",
+                "\"{}\" in it has no {required}",
                 root.display()
             )));
         }
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent).map_err(Error::io(parent))?;
         }
-        fs::rename(&staging, dest).map_err(Error::io(dest))
+        fs::rename(&staging, dest).map_err(Error::io(dest))?;
+        let snap = snapshot_file(dest);
+        crate::fsutil::write_atomic(&snap, snapshot(dest).map_err(Error::io(dest))?.as_bytes())
     })();
     if result.is_err() {
         let _ = fs::remove_dir_all(&staging);
     }
     result
+}
+
+/// Beside the entry, not in it: the entry is what the game sees as the mod.
+fn snapshot_file(entry: &Path) -> PathBuf {
+    let mut name = entry.file_name().unwrap_or_default().to_os_string();
+    name.push(".snapshot");
+    entry.with_file_name(name)
+}
+
+/// One line per file: size, modified time and path. Enough to see that the
+/// game or a mod wrote into a store entry.
+fn snapshot(dir: &Path) -> io::Result<String> {
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) -> io::Result<()> {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let meta = entry.metadata()?;
+            if meta.is_dir() {
+                walk(base, &entry.path(), out)?;
+            } else {
+                let modified = meta
+                    .modified()?
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos();
+                let rel = entry
+                    .path()
+                    .strip_prefix(base)
+                    .unwrap_or(&entry.path())
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                out.push(format!("{}\t{modified}\t{rel}", meta.len()));
+            }
+        }
+        Ok(())
+    }
+    let mut lines = Vec::new();
+    walk(dir, dir, &mut lines)?;
+    lines.sort();
+    Ok(lines.join("\n"))
+}
+
+/// Whether a store entry differs from the snapshot taken when it was
+/// unpacked. An entry without a snapshot (made before snapshots existed)
+/// counts as unchanged.
+pub fn changed(entry: &Path) -> bool {
+    match fs::read_to_string(snapshot_file(entry)) {
+        Ok(snap) => snapshot(entry).map_or(true, |now| now != snap),
+        Err(_) => false,
+    }
+}
+
+/// Deletes a store entry and its snapshot.
+pub fn delete_entry(entry: &Path) -> Result<(), Error> {
+    let _ = fs::remove_file(snapshot_file(entry));
+    fs::remove_dir_all(entry).map_err(Error::io(entry))
 }
 
 /// Makes `link` point at the store folder `target`: a junction on Windows
@@ -171,13 +230,20 @@ pub(crate) mod tests {
         );
         let dest = entry_dir(&dir.join("store"), "Foo", "1.0.0", "ABCDEF0123456789");
         assert!(dest.ends_with("Foo/1.0.0-abcdef012345"));
-        unpack(&archive, "Foo", &dest).unwrap();
+        unpack(&archive, "Foo", &dest, "mod.toml").unwrap();
         assert!(dest.join("mod.toml").is_file() && dest.join("Data/a.xml").is_file());
+        assert!(!changed(&dest));
+        fs::write(dest.join("Data/new.cfg"), "x").unwrap();
+        assert!(changed(&dest));
+        // The whole archive, for a loader whose root is the archive root.
+        let whole = dir.join("loader");
+        unpack(&archive, "", &whole, "README.md").unwrap();
+        assert!(whole.join("Foo/mod.toml").is_file());
         assert!(!dest.join("README.md").exists() && !dir.join("evil.txt").exists());
 
         let wrong = dir.join("store/Foo/2");
         assert!(matches!(
-            unpack(&archive, "Bar", &wrong),
+            unpack(&archive, "Bar", &wrong, "mod.toml"),
             Err(Error::Invalid { .. })
         ));
         assert!(!wrong.exists() && !wrong.with_file_name(".new-2").exists());

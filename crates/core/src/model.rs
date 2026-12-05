@@ -142,6 +142,55 @@ pub struct Authored {
     pub loader: Option<LoaderBound>,
     #[serde(default)]
     pub images: Option<Images>,
+    /// What a `mod-loader` offers (RFC 0035, 0049, 0067). Read live from the
+    /// listing at every launch, never from a release.
+    #[serde(default)]
+    pub provides: Option<Provides>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct Provides {
+    /// Relative to the loader's install folder; the working directory too.
+    #[serde(default)]
+    pub launch: Option<String>,
+    #[serde(default)]
+    pub content_dir: Option<String>,
+    #[serde(default)]
+    pub configure: Option<Configure>,
+    #[serde(default)]
+    pub instance: Option<InstanceHandover>,
+    /// Per-platform start, keyed `windows`, `linux`, `macos` (RFC 0067).
+    #[serde(default)]
+    pub platform: BTreeMap<String, PlatformLaunch>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct Configure {
+    pub file: String,
+    /// `json` or `toml`.
+    pub format: String,
+    /// Dot-separated key that gets the game folder's absolute path.
+    #[serde(default)]
+    pub game_path: Option<String>,
+}
+
+/// How the loader is told which instance to run (RFC 0049).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstanceHandover {
+    #[serde(default)]
+    pub flag: Option<String>,
+    #[serde(default)]
+    pub variable: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlatformLaunch {
+    pub launch: String,
+    /// `dotnet`: start the runtime with `launch` as its first argument.
+    #[serde(default)]
+    pub runtime: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -422,6 +471,7 @@ pub mod test_support {
                 compatibility: None,
                 loader: None,
                 images: None,
+                provides: None,
             }),
             releases,
             downloads: None,

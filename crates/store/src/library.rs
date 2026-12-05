@@ -183,6 +183,41 @@ impl Library {
         instance.file.save(&instance.dir.join(instance::FILE_NAME))
     }
 
+    /// Breaks out a store entry the game changed (PLAN.md Data layout): each
+    /// instance linking it gets a private copy of it as it is now, and the
+    /// entry leaves the store, so later installs unpack a clean one. Returns
+    /// the instances that got a copy.
+    pub fn break_out(
+        &self,
+        _lock: &LibraryLock,
+        id: &str,
+        sha256: &str,
+        entry: &Path,
+    ) -> Result<Vec<String>, Error> {
+        let (instances, _) = self.instances()?;
+        let mut copied = Vec::new();
+        for mut inst in instances {
+            let mods = inst.dir.join("mods");
+            let Some((key, m)) = inst.file.mods.iter_mut().find(|(k, m)| {
+                names::same(k, id) && !m.copy && m.sha256.eq_ignore_ascii_case(sha256)
+            }) else {
+                continue;
+            };
+            let dir = mods.join(key.as_str());
+            let tmp = mods.join(format!(".copy-{key}"));
+            let _ = fs::remove_dir_all(&tmp);
+            mod_store::copy_dir(entry, &tmp).map_err(Error::io(&tmp))?;
+            // Removes the link, never what it points to.
+            fs::remove_dir_all(&dir).map_err(Error::io(&dir))?;
+            fs::rename(&tmp, &dir).map_err(Error::io(&dir))?;
+            m.copy = true;
+            inst.file.save(&inst.dir.join(instance::FILE_NAME))?;
+            copied.push(inst.name);
+        }
+        mod_store::delete_entry(entry)?;
+        Ok(copied)
+    }
+
     fn instances_dir(&self) -> PathBuf {
         self.root.join("instances")
     }
@@ -539,6 +574,59 @@ mod tests {
                 .contains("Foo")
         );
 
+        drop(lock);
+        fs::remove_dir_all(lib.root()).unwrap();
+    }
+
+    #[test]
+    fn break_out_gives_every_linking_instance_its_own_copy() {
+        let lib = library("breakout");
+        let lock = lib.lock().unwrap();
+        let archive = lib.root().join("a.zip");
+        crate::mod_store::tests::zip_file(&archive, &[("Foo/mod.toml", "v1")]);
+        let entry = crate::mod_store::entry_dir(&lib.store_dir(), "Foo", "1.0.0", "ab12");
+        crate::mod_store::unpack(&archive, "Foo", &entry, "mod.toml").unwrap();
+        let meta = ModEntry {
+            version: "1.0.0".into(),
+            sha256: "ab12".into(),
+            enabled: true,
+            pinned: false,
+            dependency: false,
+            copy: false,
+        };
+        let mut a = lib.create(&lock, "A").unwrap();
+        let mut b = lib.create(&lock, "B").unwrap();
+        for inst in [&mut a, &mut b] {
+            lib.apply(
+                &lock,
+                inst,
+                &[Change::Add {
+                    id: "Foo".into(),
+                    entry: meta.clone(),
+                    from: entry.clone(),
+                }],
+                None,
+            )
+            .unwrap();
+        }
+        // The game, running A, writes into the shared entry.
+        fs::write(a.dir.join("mods/Foo/settings.cfg"), "changed").unwrap();
+        assert!(crate::mod_store::changed(&entry));
+
+        let mut copied = lib.break_out(&lock, "Foo", "AB12", &entry).unwrap();
+        copied.sort();
+        assert_eq!(copied, ["A", "B"]);
+        assert!(!entry.exists());
+        for name in ["A", "B"] {
+            let inst = lib.instance(name).unwrap();
+            assert!(inst.file.mods["Foo"].copy);
+            let dir = inst.dir.join("mods/Foo");
+            assert!(!dir.symlink_metadata().unwrap().file_type().is_symlink());
+            assert_eq!(
+                fs::read_to_string(dir.join("settings.cfg")).unwrap(),
+                "changed"
+            );
+        }
         drop(lock);
         fs::remove_dir_all(lib.root()).unwrap();
     }

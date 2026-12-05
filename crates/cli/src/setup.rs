@@ -91,8 +91,28 @@ pub fn library(settings: &Settings) -> Result<Library, Reported> {
 pub fn game(settings: &Settings) -> Option<Game> {
     match &settings.game_dir {
         Some(dir) => Game::open(dir),
-        None => ksamods_game::detect().into_iter().next().map(|(_, g)| g),
+        None => detect().into_iter().next().map(|(_, g)| g),
     }
+}
+
+/// Every game found, also through the config of a loader installed by hand;
+/// the loaders and their configs come from the cached index, if there is one.
+pub fn detect() -> Vec<(ksamods_game::Found, Game)> {
+    let index = ksamods_store::paths::index_cache_dir()
+        .ok()
+        .and_then(|dir| ksamods_index::Cache::new(dir).read().ok());
+    let hints: Vec<ksamods_game::LoaderHint> = index
+        .iter()
+        .flat_map(|i| &i.listings)
+        .filter_map(|l| {
+            let configure = l.authored.as_ref()?.provides.as_ref()?.configure.clone()?;
+            Some(ksamods_game::LoaderHint {
+                folder: l.id.clone(),
+                configure,
+            })
+        })
+        .collect();
+    ksamods_game::detect_with(&hints)
 }
 
 /// The instance named by `--instance`, or the active one.

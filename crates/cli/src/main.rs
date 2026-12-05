@@ -7,6 +7,7 @@ use rust_i18n::t;
 mod game_cmds;
 mod index_cmds;
 mod instance_cmds;
+mod launch_cmds;
 mod mod_cmds;
 mod setup;
 
@@ -90,6 +91,15 @@ enum Command {
     Pin(FlagArgs),
     #[command(about = t!("cli.unpin").to_string())]
     Unpin(FlagArgs),
+    #[command(about = t!("cli.launch").to_string())]
+    Launch {
+        #[command(flatten)]
+        target: Target,
+        #[arg(long, help = t!("cli.detach").to_string())]
+        detach: bool,
+        #[arg(last = true, help = t!("cli.launch_args").to_string())]
+        args: Vec<String>,
+    },
     #[command(about = t!("cli.mods").to_string())]
     Mods {
         #[command(flatten)]
@@ -168,6 +178,12 @@ enum InstanceAction {
     },
     #[command(about = t!("cli.instance_activate").to_string())]
     Activate { name: String },
+    #[command(about = t!("cli.instance_args").to_string())]
+    Args {
+        name: String,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, help = t!("cli.args").to_string())]
+        args: Vec<String>,
+    },
 }
 
 /// A failure already explained to the user; carries no text of its own.
@@ -211,6 +227,7 @@ fn main() -> ExitCode {
             InstanceAction::Rename { from, to } => instance_cmds::rename(&from, &to),
             InstanceAction::Delete { name, yes } => instance_cmds::delete(&name, yes),
             InstanceAction::Activate { name } => instance_cmds::activate(&name),
+            InstanceAction::Args { name, args } => launch_cmds::set_args(&name, &args),
         },
         Command::Install {
             mods,
@@ -239,6 +256,11 @@ fn main() -> ExitCode {
         Command::Disable(a) => flag(a, mod_cmds::Flag::Disable),
         Command::Pin(a) => flag(a, mod_cmds::Flag::Pin),
         Command::Unpin(a) => flag(a, mod_cmds::Flag::Unpin),
+        Command::Launch {
+            target,
+            detach,
+            args,
+        } => launch_cmds::launch(target.instance.as_deref(), &args, detach, cli.offline),
         Command::Mods { target, json } => mod_cmds::list(target.instance.as_deref(), json),
     };
     match result {
