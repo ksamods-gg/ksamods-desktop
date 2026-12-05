@@ -36,6 +36,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libfontconfig-dev \
             libx11-xcb-dev libxcb1-dev libvulkan-dev libssl-dev libfuse2
+      # cargo-packager 0.11.8 downloads AppRun with mode 0764, which current
+      # appimagetool rejects. It skips files already in its cache, so put
+      # the same file there first, executable for everyone.
+      - if: runner.os == 'Linux'
+        run: |
+          mkdir -p ~/.cache/.cargo-packager/AppImage
+          curl -fsSL -o ~/.cache/.cargo-packager/AppImage/AppRun-x86_64 \
+            https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64
+          chmod 755 ~/.cache/.cargo-packager/AppImage/AppRun-x86_64
       - run: cargo install cargo-packager --locked --version 0.11.8
       - run: cargo packager --release -p ksamods-desktop -f ${{ matrix.formats }}
         env:
