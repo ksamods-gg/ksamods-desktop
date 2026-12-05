@@ -98,6 +98,20 @@ enum Command {
         #[arg(long, help = t!("cli.dry_run").to_string())]
         dry_run: bool,
     },
+    #[command(about = t!("cli.export").to_string())]
+    Export {
+        file: std::path::PathBuf,
+        #[command(flatten)]
+        target: Target,
+    },
+    #[command(about = t!("cli.import").to_string())]
+    Import {
+        file: std::path::PathBuf,
+        #[command(flatten)]
+        target: Target,
+        #[arg(long, help = t!("cli.dry_run").to_string())]
+        dry_run: bool,
+    },
     #[command(about = t!("cli.enable").to_string())]
     Enable(FlagArgs),
     #[command(about = t!("cli.disable").to_string())]
@@ -317,6 +331,12 @@ fn main() -> ExitCode {
             target,
             dry_run,
         } => mod_cmds::update(&mods, target.instance.as_deref(), dry_run, cli.offline),
+        Command::Export { file, target } => mod_cmds::export(&file, target.instance.as_deref()),
+        Command::Import {
+            file,
+            target,
+            dry_run,
+        } => mod_cmds::import(&file, target.instance.as_deref(), dry_run, cli.offline),
         Command::Enable(a) => flag(a, mod_cmds::Flag::Enable),
         Command::Disable(a) => flag(a, mod_cmds::Flag::Disable),
         Command::Pin(a) => flag(a, mod_cmds::Flag::Pin),

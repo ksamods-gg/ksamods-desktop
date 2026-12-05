@@ -6,6 +6,7 @@ use ksamods_ops::ksamods_core::model::{Index, PackVersion};
 use ksamods_ops::ksamods_core::names;
 use ksamods_ops::ksamods_core::resolve::{Choices, Plan};
 use ksamods_ops::ksamods_index::{MAX_AGE, Policy};
+use ksamods_ops::ksamods_store::mod_list::ModList;
 use ksamods_ops::mods::{self, Flag, Target};
 use ksamods_ops::{OnEvent, env, instances, launch, packs, text};
 use rust_i18n::t;
@@ -355,4 +356,40 @@ pub fn pack_status(instance: &str) -> Result<Option<PackStatus>, String> {
         newest: v.authored.version.clone(),
         pending: !plan.steps.is_empty() || current.version != v.authored.version,
     }))
+}
+
+fn load_list(path: &std::path::Path) -> Result<ModList, String> {
+    ModList::load(path).map_err(|e| text::store_error(&e))
+}
+
+/// What importing the mod list at `path` into `instance` installs.
+pub fn plan_import(instance: &str, path: &std::path::Path) -> Result<(Plan, Index), String> {
+    let list = load_list(path)?;
+    let target = mods::target(Some(instance), false, &|_| {}).map_err(err)?;
+    let index = index(&|_| {})?;
+    Ok((target.plan_import(&index, &list), index))
+}
+
+/// Installs the mod list at `path` into `instance`, then sets its flags.
+pub fn import(tasks: &Entity<Tasks>, instance: String, path: std::path::PathBuf, cx: &mut App) {
+    let title = t!("tasks.import", name = instance).to_string();
+    let key = mods_key(&instance);
+    tasks.update(cx, |tasks, cx| {
+        tasks.run(
+            title,
+            key,
+            true,
+            move |say| {
+                let on = events(say);
+                let list = load_list(&path)?;
+                let mut target = mods::target(Some(&instance), true, &on).map_err(err)?;
+                let index = index(&on)?;
+                let plan = target.plan_import(&index, &list);
+                change(&mut target, &index, &plan, None, say, &on)?;
+                target.apply_list_flags(&list).map_err(err)?;
+                Ok(t!("plan.done", name = instance).to_string())
+            },
+            cx,
+        )
+    });
 }

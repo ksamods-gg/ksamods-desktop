@@ -1,4 +1,4 @@
-//! `install`, `update`, `remove`, `enable`, `disable`, `pin`, `unpin` and `mods`.
+//! `install`, `update`, `remove`, `export`, `import`, `enable`, `disable`, `pin`, `unpin` and `mods`.
 //! Every change is planned first (core::resolve), shown, then run; the work
 //! itself is in `ksamods_ops::mods`.
 
@@ -8,8 +8,10 @@ use ksamods_index::Policy;
 pub use ksamods_ops::mods::Flag;
 use ksamods_ops::{mods, size_text, text};
 use ksamods_store::instance::ModEntry;
+use ksamods_store::mod_list::ModList;
 use rust_i18n::t;
 use serde::Serialize;
+use std::path::Path;
 
 use crate::Reported;
 use crate::setup::{self, fail, ops_failed, print_event};
@@ -95,6 +97,54 @@ pub fn update(
         return Ok(());
     }
     show_and_run(target, &loaded.index, &plan, dry_run)
+}
+
+/// Writes the instance's mods, versions and flags to `path`.
+pub fn export(path: &Path, instance: Option<&str>) -> Result<(), Reported> {
+    let (settings, _) = setup::load_settings()?;
+    let library = setup::library(&settings)?;
+    let instance = setup::instance(&settings, &library, instance)?;
+    let list = ModList::of(&instance);
+    list.save(path).map_err(setup::store_failed)?;
+    println!(
+        "{}",
+        t!(
+            "list.exported",
+            count = list.mods.len(),
+            name = instance.name,
+            path = path.display()
+        )
+    );
+    Ok(())
+}
+
+/// Installs a mod list's exact versions into an instance, then its flags.
+pub fn import(
+    path: &Path,
+    instance: Option<&str>,
+    dry_run: bool,
+    offline: bool,
+) -> Result<(), Reported> {
+    let list = ModList::load(path).map_err(setup::store_failed)?;
+    let mut target = mods::target(instance, !dry_run, &print_event).map_err(ops_failed)?;
+    let loaded = ksamods_ops::env::load_index(policy(offline), &print_event).map_err(ops_failed)?;
+    let plan = target.plan_import(&loaded.index, &list);
+    show_plan(&target.instance.name, &plan, &loaded.index);
+    if !plan.can_run() {
+        return Err(fail(t!("plan.blocked")));
+    }
+    if dry_run {
+        println!("{}", t!("plan.dry_run"));
+        return Ok(());
+    }
+    if !plan.steps.is_empty() {
+        target
+            .run(&loaded.index, &plan, &print_event)
+            .map_err(ops_failed)?;
+    }
+    target.apply_list_flags(&list).map_err(ops_failed)?;
+    println!("{}", t!("plan.done", name = target.instance.name));
+    Ok(())
 }
 
 /// Flips a flag on installed mods; touches no files but the two lists.

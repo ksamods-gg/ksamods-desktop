@@ -7,6 +7,7 @@ pub mod instance;
 pub mod library;
 pub mod logging;
 pub mod manifest;
+pub mod mod_list;
 pub mod mod_store;
 pub mod paths;
 pub mod settings;

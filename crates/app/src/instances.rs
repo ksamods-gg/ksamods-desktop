@@ -11,17 +11,22 @@ use gpui_kit::component::description_list::DescriptionList;
 use gpui_kit::component::empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::list::ListItem;
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tag::Tag;
-use gpui_kit::component::{ActiveTheme, Disableable, Selectable, Sizable, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme, Disableable, Selectable, Sizable, WindowExt, h_flex, v_flex,
+};
 use gpui_kit::*;
 use ksamods_ops::instances::{self, Listed};
 use ksamods_ops::ksamods_core::resolve::{Note, Plan, Step};
 use ksamods_ops::ksamods_game::logs;
 use ksamods_ops::ksamods_store::instance::Instance;
+use ksamods_ops::ksamods_store::mod_list::ModList;
 use ksamods_ops::mods::Flag;
+use ksamods_ops::text;
 use rust_i18n::t;
 
 use crate::tasks::{Finished, Tasks};
@@ -266,6 +271,75 @@ impl Instances {
         });
     }
 
+    /// Saves the selected instance's mod list where the user picks.
+    fn export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(inst) = self.selected().cloned() else {
+            return;
+        };
+        let dir = std::env::home_dir().unwrap_or_else(|| inst.dir.clone());
+        let picked = cx.prompt_for_new_path(&dir, Some(&format!("{}.toml", inst.name)));
+        window
+            .spawn(cx, async move |cx| {
+                let Ok(Ok(Some(path))) = picked.await else {
+                    return;
+                };
+                let list = ModList::of(&inst);
+                let note = match list.save(&path) {
+                    Ok(()) => Notification::success(
+                        t!(
+                            "list.exported",
+                            count = list.mods.len(),
+                            name = inst.name,
+                            path = path.display()
+                        )
+                        .to_string(),
+                    ),
+                    Err(e) => Notification::error(text::store_error(&e)),
+                };
+                let _ = cx.update(|window, cx| window.push_notification(note, cx));
+            })
+            .detach();
+    }
+
+    /// Picks a mod list and previews importing it into the selected instance.
+    fn import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(instance) = self.selected.clone() else {
+            return;
+        };
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(t!("instances.import_pick").to_string().into()),
+        });
+        let tasks = self.tasks.clone();
+        window
+            .spawn(cx, async move |cx| {
+                let Ok(Ok(Some(paths))) = picked.await else {
+                    return;
+                };
+                let Some(path) = paths.into_iter().next() else {
+                    return;
+                };
+                let words = preview::Words {
+                    title: t!("instances.import_title", name = instance).to_string(),
+                    ok: t!("instances.import_ok").to_string(),
+                    // Even with nothing to install, the flags may change.
+                    nothing: None,
+                };
+                let plan = {
+                    let (instance, path) = (instance.clone(), path.clone());
+                    move || actions::plan_import(&instance, &path)
+                };
+                let _ = cx.update(|window, cx| {
+                    preview::show(window, cx, words, plan, move |cx| {
+                        actions::import(&tasks, instance.clone(), path.clone(), cx)
+                    })
+                });
+            })
+            .detach();
+    }
+
     fn selected(&self) -> Option<&Instance> {
         let name = self.selected.as_ref()?;
         self.listed
@@ -456,6 +530,21 @@ impl Instances {
                     .into_any_element()
             })
             .child(div().flex_1())
+            .child(
+                Button::new("import")
+                    .icon(IconName::FileInput)
+                    .ghost()
+                    .disabled(changing)
+                    .tooltip(t!("instances.import").to_string())
+                    .on_click(cx.listener(|this, _, window, cx| this.import(window, cx))),
+            )
+            .child(
+                Button::new("export")
+                    .icon(IconName::FileOutput)
+                    .ghost()
+                    .tooltip(t!("instances.export").to_string())
+                    .on_click(cx.listener(|this, _, window, cx| this.export(window, cx))),
+            )
             .child(
                 Button::new("open-folder")
                     .icon(IconName::FolderOpen)

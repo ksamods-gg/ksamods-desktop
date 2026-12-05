@@ -11,6 +11,7 @@ use ksamods_core::resolve::{self, Choices, Context, Installed, Plan, Step, Want,
 use ksamods_game::Game;
 use ksamods_store::instance::{Instance, ModEntry, PackRef};
 use ksamods_store::library::{Change, Library, LibraryLock};
+use ksamods_store::mod_list::ModList;
 use ksamods_store::mod_store;
 
 use crate::{Error, Event, FetchError, OnEvent, env};
@@ -88,6 +89,43 @@ impl Target {
     pub fn plan_update(&self, index: &Index, ids: &[String]) -> Plan {
         let installed = self.installed();
         resolve::update(&self.context(index, &installed), ids)
+    }
+
+    /// Installs a mod list's exact versions; mods it doesn't name stay.
+    pub fn plan_import(&self, index: &Index, list: &ModList) -> Plan {
+        let wants: Vec<Want> = list
+            .mods
+            .iter()
+            .map(|m| Want {
+                id: m.id.clone(),
+                version: Some(m.version.clone()),
+            })
+            .collect();
+        let installed = self.installed();
+        resolve::import(&self.context(index, &installed), &wants)
+    }
+
+    /// After an import ran: gives the listed mods the list's flags.
+    pub fn apply_list_flags(&mut self, list: &ModList) -> Result<(), Error> {
+        for listed in &list.mods {
+            if let Some((_, m)) = self
+                .instance
+                .file
+                .mods
+                .iter_mut()
+                .find(|(k, _)| names::same(k, &listed.id))
+            {
+                m.enabled = listed.enabled;
+                m.pinned = listed.pinned;
+            }
+        }
+        let seed = self.seed();
+        self.library.save_mods(
+            self.lock.as_ref().expect("a target that runs is locked"),
+            &self.instance,
+            seed.as_deref(),
+        )?;
+        Ok(())
     }
 
     pub fn plan_pack(&self, index: &Index, pack: &PackVersion) -> Plan {

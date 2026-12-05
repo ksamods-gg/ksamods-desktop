@@ -1031,14 +1031,7 @@ pub fn pack(ctx: &Context, pack: &PackVersion) -> Plan {
     };
 
     // Recommended mods come only when the pack pins them (RFC 0080).
-    let without = a
-        .mods
-        .iter()
-        .filter_map(|m| ctx.release_of(&m.id, &m.version))
-        .flat_map(|r| &r.dependencies)
-        .filter(|d| d.kind == DependencyKind::Recommends)
-        .filter_map(|d| d.id.clone())
-        .collect();
+    let without = recommends_of(ctx, &wants);
     let rest: BTreeMap<String, Installed> = ctx
         .installed
         .iter()
@@ -1059,6 +1052,30 @@ pub fn pack(ctx: &Context, pack: &PackVersion) -> Plan {
     plan.notes.splice(0..0, notes);
     plan.extras.clear();
     plan
+}
+
+/// Plans installing a complete set of exact versions, such as an imported
+/// mod list: recommended mods the set leaves out stay out.
+pub fn import(ctx: &Context, wants: &[Want]) -> Plan {
+    let choices = Choices {
+        without: recommends_of(ctx, wants),
+        ..Choices::default()
+    };
+    let mut plan = install(ctx, wants, &choices);
+    plan.extras.clear();
+    plan
+}
+
+/// What the wanted releases recommend; a set that wants one lists it too.
+fn recommends_of(ctx: &Context, wants: &[Want]) -> Vec<String> {
+    wants
+        .iter()
+        .filter_map(|w| ctx.release_of(&w.id, w.version.as_deref()?))
+        .flat_map(|r| &r.dependencies)
+        .filter(|d| d.kind == DependencyKind::Recommends)
+        .filter_map(|d| d.id.clone())
+        .filter(|id| !wants.iter().any(|w| key(&w.id) == key(id)))
+        .collect()
 }
 
 /// How many members of `pack` have a newer release (RFC 0080): higher
@@ -1518,6 +1535,24 @@ mod tests {
             id: "F".into(),
             by: "U".into()
         }));
+    }
+
+    #[test]
+    fn import_installs_exact_versions_without_unlisted_recommends() {
+        let idx = index(vec![
+            listing(
+                "A",
+                vec![
+                    rel("1.0.0", vec![dep("C", DependencyKind::Recommends)]),
+                    rel("2.0.0", vec![]),
+                ],
+            ),
+            listing("C", vec![rel("1.0.0", vec![])]),
+        ]);
+        let inst = none();
+        let plan = import(&ctx(&idx, &inst), &[Want::parse("A@1.0.0")]);
+        assert_eq!(installs(&plan), [("A".into(), "1.0.0".into())]);
+        assert!(plan.extras.is_empty());
     }
 
     #[test]
