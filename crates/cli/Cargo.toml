@@ -1,0 +1,20 @@
+[package]
+name = "ksamods-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish = false
+
+[[bin]]
+name = "ksamods"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+ksamods-store.workspace = true
+rust-i18n.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,16 @@
+_version: 1
+
+app.title: "ksamods-desktop"
+app.last_crash: "ksamods-desktop crashed last time: %{message}. The full report is in the log folder."
+app.open_logs: "Open log folder"
+app.dismiss: "Dismiss"
+
+cli.about: "Install and manage Kitten Space Agency mods"
+
+error.logging: "Couldn't set up logging in %{dir}: %{error}. Continuing without a log file."
+error.no_app_dir: "Couldn't find your user folder: %{error}"
+
+spike.filter: "Filter mods"
+spike.loading: "Loading index.json…"
+spike.loaded: "Loaded %{count} listings in %{ms} ms, padded to 500 rows"
+spike.failed: "Couldn't load index.json: %{error}"

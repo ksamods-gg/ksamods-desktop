@@ -1,0 +1,226 @@
+# PLAN.md — ksamods.gg desktop content manager
+ 
+A desktop content manager for Kitten Space Agency (KSA), written in Rust on [GPUI](https://gpui.rs/) with [GPUI Kit](https://gpui-kit.com/).
+It does what Borea (github.com/KSAModding/Borea) does, and it is the desktop companion to ksamods.gg.
+Name: `ksamods-desktop` (app, config dir, window title). The CLI binary is `ksamods`.
+ 
+## How to work in this repo (read first, Claude)
+ 
+Claude implements the milestones (the owner changed this on 2026-12-05). So:
+ 
+- Work milestone by milestone, in order. Each change stays limited to the current milestone item; no sweeping refactors.
+- Only use the dependencies this plan lists. Ask before adding any other dependency or changing the workspace layout.
+- Explain non-obvious decisions briefly in the reply, not in long comments.
+- The owner publishes as **SafeShows** and doesn't want their real name in the repo. Never put it in code, docs, commits or metadata.
+- When reviewing, flag bugs, missing error handling, and differences from the content-index RFCs. Don't rewrite style you merely dislike.
+- Tick checkboxes in this file only when the owner says a task is done.
+- If a GPUI or GPUI Kit API is uncertain, say so and check the crate's source or docs in `~/.cargo/registry` rather than guessing. The APIs move fast.
+ 
+## Goal and non-goals
+ 
+**Goal:** a fast, native app that installs and manages KSA mods from the community content index into isolated instances, then launches the game through the mod loader.
+ 
+**Non-goals for v1:**
+- Hosting files. Releases come from GitHub or the host the author chose, which is the same rule ksamods.gg follows.
+- Steward and moderation tools. Those stay on GitHub and ksamods.gg.
+- macOS. Target Windows first and Linux second; macOS only if it comes for free.
+- Full Linux parity. Linux builds and tests run in CI so `core`, `index` and `store` stay cross-platform. Finding and launching the game on Linux is best effort.
+ 
+## Source of truth
+ 
+- The content index format is defined by the RFCs in `KSAModding/content-manager-design` (`rfcs/`). Vendor them into `docs/rfcs/` as a git submodule or subtree, and read the relevant RFC before implementing anything that touches listings, releases, dependencies, packs or index status.
+- Data comes from one snapshot: `https://ksamodding.github.io/content-index-releases/v1/index.json` (about 4.6 MB). It has `snapshot_version`, `sources` (the commits of `content-index` and `content-index-releases`) and `listings[]`, each with `authored`, `releases[]` and `downloads`. Don't read the two repos directly.
+- The RFCs that matter most: 0031 (metadata, dependency kinds, loader), 0033 (index), 0017 (game version compatibility), 0067/0112 (per-platform launch and downloads), 0078 (releases that are gone), 0080 (packs).
+- Use Borea as a behaviour reference: what it does and how it handles edge cases. Don't treat it as code to port, because it is C#/Avalonia, MIT-licensed.
+ 
+## Architecture
+ 
+Cargo workspace. Keep the UI thin, and put all logic in crates that compile and test without a window.
+ 
+```
+crates/
+  core/      # domain types, dependency resolver, install planner. No I/O.
+  index/     # fetch, cache and parse index.json; HTTP + JSON
+  store/     # filesystem: library, instances, shared mod store, backups
+  game/      # find the game install, read its build, mod loader handling, launch, logs
+  cli/       # `ksamods` binary (clap) over core/index/store/game
+  app/       # GPUI Kit desktop app; calls the same services as cli
+```
+ 
+## UI stack: GPUI + GPUI Kit
+ 
+- **One UI dependency.** `crates/app` depends on `gpui-kit` only, pinned exactly (e.g. `gpui-kit = "=0.12.0"`; check crates.io for the current version first). GPUI Kit pins the matching GPUI release and re-exports it, `gpui-base`, `gpui-component` and the assets, so you don't need to list them separately.
+- **Never add `gpui`, `gpui_platform` or `gpui-component` as separate dependencies, and never pull in another GPUI distribution** (zed git, gpui-box, forks). Rust treats types from two GPUI packages as different types even when they look identical, so mixing them breaks the build in confusing ways.
+- Imports: `use gpui_kit::*;` is GPUI itself; styled widgets are under `gpui_kit::component::…`, unstyled behaviour under `gpui_kit::base::…`. Use the styled `component` layer (on by default). Drop down to `base` only for a custom widget that needs it.
+- Entry point:
+```rust
+fn main() {
+    gpui_kit::application().run(|cx| {
+        gpui_kit::init(cx);
+        // gpui-kit doesn't quit when the last window closes; the app does.
+        cx.on_window_closed(|cx, _| if cx.windows().is_empty() { cx.quit() }).detach();
+        // open_window wraps the view in a Root itself: return app content, not a Root.
+        gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Shell))
+            .expect("failed to open window");
+    });
+}
+```
+(Checked against gpui-kit 0.12.0, which pins `gpui-pre` 0.3.15.)
+- GPUI model: each screen is an `Entity` that implements `Render`; state lives in entities, and changes go through `cx.notify()` / `cx.emit()`. Keyboard shortcuts are `actions!` bound in a keymap. The service crates are synchronous: blocking HTTP (`ureq`, rustls) and `std::fs`, with no tokio. The app runs them inside `cx.background_spawn(...)` and updates entities from `cx.spawn`; the CLI calls them directly. Parallel downloads use `std::thread::scope`. Don't block the UI thread.
+- Long lists (Discover, mod lists, logs) use virtualized lists (`uniform_list` or the kit's list/table components), never a `div` with 1000 children.
+- Use the kit's headless UI-test helpers (`gpui_kit::test`) for app-level tests of key flows such as install and launch.
+- GPUI and the kit are pre-1.0 and break between releases. Upgrade on purpose, one version at a time, in a separate commit. Before writing UI code, read the kit's examples and docs.rs for the pinned version.
+- Linux needs system libraries for GPUI (Wayland/X11, fontconfig, Vulkan drivers). List them in the README once they are confirmed.
+ 
+Rules:
+- `core` has no I/O and no async. Everything in it has unit tests.
+- Each operation is described by a **plan** before anything runs: a list of add, remove and change steps that are shown to the user and then executed. This gives dry-run, conflict detection and clear UI for free.
+- Writes are atomic: write to a temp file, then rename. An install that fails halfway rolls back.
+- One process lock per library, so the CLI and the app don't run conflicting operations at the same time. Use `std::fs::File::try_lock` (Rust 1.89 or later) on `<library>/.lock`, held only while an operation that writes runs. Reads take no lock. If the lock is busy, fail at once with "another ksamods operation is running" rather than waiting.
+- Other suggested crates (confirm before adding): `serde`, `serde_json` (index), `toml` (settings, instance.toml), `ureq` (rustls), `clap`, `semver`, `sha2`, `zip`, `directories`, `tracing`, `thiserror` / `anyhow` (anyhow in binaries only).
+ 
+## Data layout
+ 
+```
+<app dir>/                      settings.toml, index cache, logs, mod loaders
+                                (%LOCALAPPDATA%\ksamods-desktop on Windows, not Roaming; ~/.local/share/ksamods-desktop on Linux)
+<library dir>/                  (movable; the app asks on first launch, with local app data as the default; the CLI uses that default or --library)
+  store/<mod-id>/<version>-<sha12>/  shared mod store: one copy per release, plus its snapshot
+  instances/<name>/
+    instance.toml               format = 1, mods, versions, enabled, pinned, loader, launch args, playtime
+    <game data dir>             mods (linked from store), saves, vehicles, settings.toml
+  backups/<instance>/...
+```
+ 
+`instance.toml` versioning: if `format` equals the current version, parse the file. If it's older, run a migrate function in `store`. If it's newer, stop with "made by a newer ksamods-desktop; update the app". New fields use `#[serde(default)]`, so most changes don't need a format bump.
+
+Store linking follows Borea's behaviour (see `Borea.Storage/Files/DirectoryLinker.cs` and `Mods/ModStore.cs`):
+- An instance's mod folder is a directory **junction** to its store entry on Windows (needs no admin or Developer Mode, works across local volumes) and a directory **symlink** on Linux.
+- If the link can't be made, the mod gets a private copy instead.
+- A mod whose listing says it rewrites its own files always gets a private copy.
+- Each store entry has a snapshot. After the game exits, a changed entry is "broken out": it's copied into every instance that links to it, and the mod becomes copy-only from then on.
+- Deletes never follow a link.
+- A setting turns linking off; turning it off breaks out every link.
+ 
+## Milestones
+ 
+### M0 — Skeleton
+- [ ] `git init`, `LICENSE` (PolyForm Noncommercial 1.0.0 with a `Required Notice: Copyright <owner>` line)
+- [ ] Workspace with `rust-version = "1.89"` (needed for `File::try_lock`), CI (fmt, clippy `-D warnings`, test on Windows + Linux). The repo is local only for now; CI waits until it's pushed
+- [ ] Vendor the RFCs: `git subtree add --prefix docs/content-manager-design https://github.com/KSAModding/content-manager-design main --squash` (the RFCs end up in `docs/content-manager-design/rfcs/`). Update with `git subtree pull`, same arguments
+- [ ] `tracing` + `tracing-appender`: one log file per day in `<config>/logs/`, keep 7 days. A panic hook writes the panic and backtrace to the log, then shows the crash and the log location, with an "Open log folder" button
+- [ ] `crates/app` with `gpui-kit` pinned; window opens and closes cleanly on Windows and Linux
+- [ ] `rust-i18n` with `locales/en.yml`: every user-facing string in the CLI and app goes through `t!("key")` from the start. Error types in the library crates carry data, and the binaries turn them into text
+- [ ] Spike: a virtualized list of 500 fake mods with images, scrolling smoothly, plus a text input that filters it
+- [ ] Spike: a blocking `ureq` fetch of index.json in `background_spawn` that updates an entity, and the window stays responsive
+
+M0 spike findings (2026-12-05, Windows 11, gpui-kit 0.12.0):
+- index.json: 62 listings plus 1 delisted entry (it has only `id` and `index_status`, no `authored`), 2 packs, top-level `game_versions`, `tags`, `hosts`. Fetch and parse take 360–700 ms. GitHub Pages sends `ETag` and `Last-Modified`.
+- Dependency kinds in use: `required` 46, `recommends` 42, `suggests` 57, `optional` 23, `conflict` 9. So conflicts are real data, and M3 must handle them.
+- **ureq has no timeout by default**: one stalled icon host hung the whole icon task. Every request goes through an agent with `timeout_connect` 10 s and `timeout_global` 30 s.
+- GPUI's default HTTP client is a no-op, so `img("https://…")` shows nothing. Load images from cached files; GPUI guesses the format from the bytes, so `<sha256>` with no extension works.
+- Icon hosts fail: i.imgur.com answers 429. The cache must remember a failure and not retry it for every row.
+- `uniform_list` with 500 rows and icons scrolls smoothly, and the gpui-component `Input` filter updates on each keystroke. CJK text renders.
+- Closing the window logs a few `ERROR: Invalid window handle` lines from GPUI's Windows backend. They're harmless; filter them out of the log in M5 if they get noisy.
+- Linux is untested; it needs CI or a Linux machine.
+ 
+### M1 — Read the index (CLI only)
+- [ ] Types for listing, release, dependency and pack, following the RFCs
+- [ ] Fetch and cache index.json; refresh with ETag / If-Modified-Since; reject an unknown `snapshot_version`. Refresh on start, on demand (`ksamods refresh` / a Refresh button), and before any install or update plan if the cache is older than 15 minutes; `--offline` skips the check. Don't refresh on a timer
+- [ ] `ksamods search <query>`, `ksamods show <mod-id>`, `--json` on every read command
+- [ ] Release channels from `release_status`: stable / testing / dev
+ 
+### M2 — Game and instances
+- [ ] Detect the game install the way Borea does (`Borea.Storage/Game/*InstallCandidateSource.cs`): on Windows, the registry uninstall keys of the game's installer and of the Ahwoo client (HKCU and HKLM, 64- and 32-bit views); on Linux, the Ahwoo manifest under `~/.config/Ahwoo/Manifests/`; also the game folder a found loader is configured with. Fall back to `settings set game <dir>`
+- [ ] Read the installed game build
+- [ ] `instance create | list | rename | delete | activate`
+- [ ] Never touch the game's own profile in Documents/My Games
+ 
+### M3 — Install, resolve, remove
+- [ ] Dependency resolver in `core`, using the kinds in RFC 0031: `required`, `optional`, `recommends` (pre-selected but can be deselected), `suggests`, `conflict` (with optional bounds), and `any_of`. Game-build compatibility per RFC 0017 (warn; only "incompatible" blocks)
+- [ ] Download with sha256 verification (`download.sha256`; fall back to `download.mirrors`); shared store; link into the instance (see Data layout)
+- [ ] `install`, `remove`, `enable`, `disable`, `pin`, `unpin`
+- [ ] Conflict handling: stop, explain, offer to remove the mod that conflicts
+ 
+### M4 — Launch
+- [ ] Install the mod loader automatically when a launch needs it; pin a loader version per instance
+- [ ] Launch with the instance's data dir and launch arguments
+- [ ] Capture the game log; detect a failed launch or crash and name the mod responsible where the log shows it
+- [ ] Playtime and last played: process start to exit for launches the app watches. If the app wasn't watching the whole session (closed mid-game, or it crashed), save the start time and settle it from the game log on the next start. Launches under 1 minute don't count
+ 
+### M5 — Desktop app v1
+- [ ] Discover: search, filters (hide installed, hide incompatible), mod page with description, images and sizes
+- [ ] Image cache: fetch with `ureq` in `background_spawn`, check the sha256 from the index, and store as `<config>/cache/images/<sha256>`. Show from the file path. Only rows on screen request images. Delete cached files unused for 30 days. Add thumbnails (`image` crate) only if the M0 spike stutters
+- [ ] Opt-in crash reports, sent to Umami as a `crash` custom event with: app version, OS, panic location (`file:line`), the panic message (truncated, usernames removed from paths) and a short hash of the backtrace so identical crashes can be grouped. The full backtrace stays in the local log; Umami can't hold stack traces. No `sentry` crate
+- [ ] First-run screen: choose the library folder, plus two separate checkboxes, "Send crash reports" and "Send anonymous usage stats", both off, with a link to the privacy note. Both can be changed later in Settings
+- [ ] Discover layout: list rows first (`uniform_list`), then a card grid behind a toggle (a `uniform_list` over rows of N cards, with N recomputed on resize)
+- [ ] Opt-in usage analytics through the self-hosted Umami at `https://insights.ksamods.gg`: a `ureq` POST of custom events to `/api/send` (or the path set in `COLLECT_API_ENDPOINT`). Use the same opt-in prompt and setting as crash reports, and send no personal data: only events like `app_started` (app version, OS) and `mod_installed` (mod id). ksamods.gg is a separate website in the same Umami
+- [ ] Instances: mod list with enable/disable/pin, launch button, log viewer
+- [ ] Tasks panel that shows the running and finished operations
+- [ ] Toasts for errors; nothing fails silently
+- [ ] Dark and light theme, following the OS setting by default (and when it changes), with a Light / Dark / System setting
+ 
+### M6 — Updates and packs
+- [ ] Update one mod or all, with a plan preview
+- [ ] Modpacks: install as a new instance; pack update keeps pinned and detached mods unchanged
+- [ ] Export / import a mod list
+- [ ] Installers: MSI or NSIS on Windows, AppImage or .deb on Linux (cargo-packager or WiX; check what the current cargo-packager supports before choosing). The installer registers `ksamods://` and creates the Start menu and uninstall entries
+- [ ] Self-update from GitHub releases: download the new installer, check its sha256, and run it. Keep the previous installer in the config dir as the rollback
+- [ ] Code signing for Windows with Azure Artifact Signing (Basic, around $10/month). The account `ksamods` exists (resource group `ksamods.gg`, Poland Central, endpoint `https://plc.codesigning.azure.net/`). Still to do: identity validation, then a certificate profile. Sign the installer and the exes in CI
+ 
+### M7 — Bring in existing setups
+- [ ] Import the game's shared profile into a new instance (copies the mods; load order and enabled state preserved)
+- [ ] Scan for unmanaged mod folders; adopt them by matching archive hashes to index releases
+ 
+### M8 — Saves, vehicles and ksamods.gg integration
+- [ ] Automatic backups before risky operations (update, pack update, remove, loader change): zip the instance's saves, vehicles and `instance.toml`. Mods are not backed up, since they come back from the store or the index. Restore and delete. Keep the newest 5 per instance (a setting)
+- [ ] Safe rename of saves and vehicles (folder plus `meta.toml`). Validate as the user types and block with a clear message when the name is taken, has characters Windows can't use (`\ / : * ? " < > |`, same rule on Linux), has trailing dots or spaces, or is a reserved name (CON, NUL, …). Never rename implicitly
+- [ ] `ksamods://` deep links, registered by the installer (`ksamods://mod/<id>` opens the mod page; an "Install" button on ksamods.gg opens the app)
+- [ ] Single instance with handover (behaviour reference: Borea `SingleInstance/Handover*`). The running app listens on `127.0.0.1:<random port>` and writes the port and a random token to the config dir. A second process sends its arguments with the token, then exits. The receiver accepts only `ksamods://` URLs and focuses its window. If nothing answers, the second process starts normally. Build this early, because double-starting the app hits it too.
+- [ ] GitHub device-flow sign-in; share a vehicle or save via ksamods.gg (follow RFC 0085 once it is settled)
+ 
+### Later / maybe
+- Keep a game build per instance; game settings presets; screenshot gallery; 3D vehicle preview; translations beyond English (the strings are ready from M0).
+ 
+## Open questions
+ 
+- [ ] Which mod loaders to support at launch, and how each one is told which data dir to use. The index lists two `mod-loader` listings: **StarMap** (used by 47 mods) and **Oxidizer** (1 mod; runs Rust and Rhai mods). Borea only knows StarMap (`Borea.Core/ModLoaders/LoaderProfiles.cs`). Owner is checking.
+- [ ] Privacy note covering crash reports and analytics (what is sent, where it goes, how to turn it off)
+- [ ] Whether GPUI Kit is stable enough on Windows and Linux. The M0 spikes answer this; if they fail, rethink the UI before M5
+- [ ] Which GPUI Kit components cover Discover (grid of cards), mod page (Markdown description) and log viewer. Check the kit's component gallery
+
+## Decisions
+
+- Data source: index.json only (see Source of truth). No ksamods.gg API in v1.
+- Store linking: same as Borea (see Data layout).
+- License: PolyForm Noncommercial 1.0.0. The code is source-available, not OSI open source: commercial use is not allowed, and the copyright notice must be kept.
+- Linux: CI-tested, best effort.
+- Repo: local only for now.
+- Name: `ksamods-desktop`; CLI `ksamods`.
+- Async: no tokio. Sync service crates, run from `background_spawn` in the app.
+- Library dir: chosen on first launch, defaulting to local app data (`%LOCALAPPDATA%` / `~/.local/share`). Not Documents, because OneDrive sync clashes with junctions.
+- RFCs: git subtree at `docs/content-manager-design/`.
+- Library lock: `File::try_lock` for each operation that writes; fail fast when it's busy.
+- `instance.toml`: has `format = 1`; refuse files from a newer version.
+- Shipping: installers (cargo-packager or WiX); self-update runs the new installer.
+- Deep links and starting twice: hand over to the running app through localhost TCP with a token.
+- Logs: kept locally, rotated daily, 7 days kept; a panic hook; crash upload is opt-in.
+- Images: our own cache, keyed by sha256.
+- Backups: saves, vehicles and `instance.toml`; the newest 5 kept per instance.
+- Index refresh: on start, on demand, and before a plan when the cache is older than 15 minutes.
+- Analytics: self-hosted Umami at `insights.ksamods.gg`, opt-in, custom events only.
+- Crash reports: also sent to Umami, as `crash` events; backtraces stay local.
+- Consent: asked on the first-run screen, with two separate checkboxes, both off.
+- Code signing: Azure Trusted Signing.
+- Discover: list rows first, with a toggle to a card grid.
+- Theme: follows the OS, with an override setting.
+- Playtime: process time, with the game log as fallback.
+- Save and vehicle rename: block invalid or taken names; never rename implicitly.
+- i18n: `rust-i18n` with `t!("key")` from M0; English only until translators arrive.
+ 
+## Definition of done (every milestone)
+ 
+- `cargo fmt`, `cargo clippy -D warnings` and `cargo test` pass on Windows and Linux
+- Every new operation works from the CLI before it gets UI
+- User-facing errors say what happened and what to do next
+ 
