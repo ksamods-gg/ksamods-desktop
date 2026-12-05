@@ -1,22 +1,32 @@
-//! Settings: theme, the two opt-ins, and where the library is.
+//! Settings (M9 look): the game and library folders, mods, appearance,
+//! privacy and updates, each a bordered group of rows.
+
+use std::path::PathBuf;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme, Disableable, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Sizable, WindowExt, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ksamods_ops::env;
+use ksamods_ops::ksamods_core::channel::Channel;
+use ksamods_ops::ksamods_game::Game;
 use ksamods_ops::ksamods_store::settings::{Settings, Theme as ThemeChoice};
 use rust_i18n::t;
 
 use crate::first_run::PRIVACY_URL;
+use crate::tasks::Tasks;
+use crate::ui::{card, card_row, section_label};
 use crate::{prefs, self_update, telemetry};
 
 const THEMES: [ThemeChoice; 3] = [ThemeChoice::System, ThemeChoice::Light, ThemeChoice::Dark];
+/// The choices for "Delete backups older than"; 0 is never.
+const BACKUP_DAYS: [u32; 5] = [7, 14, 30, 90, 0];
 
 /// Saves a change, or says why it couldn't.
 fn change(window: &mut Window, cx: &mut App, edit: impl FnOnce(&mut Settings)) {
@@ -25,65 +35,151 @@ fn change(window: &mut Window, cx: &mut App, edit: impl FnOnce(&mut Settings)) {
     }
 }
 
+fn channel_label(c: Channel) -> String {
+    match c {
+        Channel::Stable => t!("prefs.channel_stable"),
+        Channel::Testing => t!("prefs.channel_testing"),
+        Channel::Dev => t!("prefs.channel_dev"),
+    }
+    .to_string()
+}
+
+fn days_label(days: u32) -> String {
+    match days {
+        0 => t!("prefs.backups_never").to_string(),
+        d => t!("prefs.backups_n_days", count = d).to_string(),
+    }
+}
+
+/// A path in the fixed-width font, cut short from the left when long.
+fn path_text(path: &std::path::Path, cx: &App) -> Div {
+    div()
+        .max_w(px(300.))
+        .truncate()
+        .font_family(cx.theme().mono_font_family.clone())
+        .text_sm()
+        .child(path.display().to_string())
+}
+
 pub struct SettingsPage {
+    tasks: Entity<Tasks>,
+    /// The game the settings point at, once looked for: `None` while looking.
+    game: Option<Option<Game>>,
     _observe: [Subscription; 2],
 }
 
 impl SettingsPage {
-    pub fn new(cx: &mut Context<Self>) -> Self {
-        Self {
+    pub fn new(tasks: Entity<Tasks>, cx: &mut Context<Self>) -> Self {
+        let mut this = Self {
+            tasks,
+            game: None,
             _observe: [
-                cx.observe_global::<prefs::Prefs>(|_, cx| cx.notify()),
+                cx.observe_global::<prefs::Prefs>(|this, cx| this.find_game(cx)),
                 cx.observe_global::<self_update::Updates>(|_, cx| cx.notify()),
             ],
-        }
+        };
+        this.find_game(cx);
+        this
     }
-}
 
-impl SettingsPage {
+    /// Looks for the game off the UI thread; detection runs other programs.
+    fn find_game(&mut self, cx: &mut Context<Self>) {
+        let settings = prefs::get(cx).clone();
+        let task = cx.background_spawn(async move { env::game(&settings) });
+        cx.spawn(async move |this, cx| {
+            let game = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.game = Some(game);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn pick_folder(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(PathBuf, &mut Window, &mut App) + 'static,
+    ) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: None,
+        });
+        window
+            .spawn(cx, async move |cx| {
+                if let Ok(Ok(Some(paths))) = picked.await
+                    && let Some(path) = paths.into_iter().next()
+                {
+                    let _ = cx.update(|window, cx| then(path, window, cx));
+                }
+            })
+            .detach();
+    }
+
+    fn change_game(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pick_folder(window, cx, |dir, window, cx| {
+            if Game::open(&dir).is_none() {
+                let message = t!("settings.not_a_game", dir = dir.display()).to_string();
+                window.push_notification(Notification::error(message), cx);
+                return;
+            }
+            change(window, cx, |s| s.game_dir = Some(dir));
+        });
+    }
+
+    fn move_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tasks = self.tasks.clone();
+        self.pick_folder(window, cx, move |dir, _, cx| {
+            crate::actions::move_library(&tasks, dir, cx);
+        });
+    }
+
     fn render_updates(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let updates = self_update::get(cx);
-        let muted = cx.theme().muted_foreground;
         let version = env!("CARGO_PKG_VERSION");
-        let action = match &updates.release {
-            Some(r) if r.asset.is_some() => Button::new("self-update")
-                .icon(IconName::ArrowUp)
-                .label(t!("prefs.update_to", version = r.version).to_string())
-                .primary()
-                .loading(updates.installing)
-                .disabled(updates.installing)
-                .on_click(|_, window, cx| self_update::install(window, cx)),
+        let (status, action) = match &updates.release {
+            Some(r) if r.asset.is_some() => (
+                t!("prefs.update_ready", version = r.version).to_string(),
+                Button::new("self-update")
+                    .icon(IconName::ArrowUp)
+                    .label(t!("prefs.update_to", version = r.version).to_string())
+                    .primary()
+                    .loading(updates.installing)
+                    .disabled(updates.installing)
+                    .on_click(|_, window, cx| self_update::install(window, cx)),
+            ),
             Some(r) => {
                 let page = r.page.clone();
-                Button::new("release-page")
-                    .icon(IconName::ExternalLink)
-                    .label(t!("prefs.release_page", version = r.version).to_string())
-                    .outline()
-                    .on_click(move |_, _, cx| cx.open_url(&page))
+                (
+                    t!("prefs.update_ready", version = r.version).to_string(),
+                    Button::new("release-page")
+                        .icon(IconName::ExternalLink)
+                        .label(t!("prefs.release_page", version = r.version).to_string())
+                        .outline()
+                        .on_click(move |_, _, cx| cx.open_url(&page)),
+                )
             }
-            None => Button::new("check-updates")
-                .icon(IconName::RefreshCw)
-                .label(t!("prefs.check_updates").to_string())
-                .outline()
-                .loading(updates.checking)
-                .disabled(updates.checking)
-                .on_click(|_, window, cx| self_update::check(true, window, cx)),
+            None => (
+                t!("prefs.newest").to_string(),
+                Button::new("check-updates")
+                    .icon(IconName::RefreshCw)
+                    .label(t!("prefs.check_now").to_string())
+                    .outline()
+                    .loading(updates.checking)
+                    .disabled(updates.checking)
+                    .on_click(|_, window, cx| self_update::check(true, window, cx)),
+            ),
         };
-        v_flex()
-            .gap_3()
-            .child(
-                div()
-                    .text_lg()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(t!("prefs.updates").to_string()),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(muted)
-                    .child(t!("prefs.version", version = version).to_string()),
-            )
-            .child(h_flex().child(action))
+        card(cx).child(card_row(
+            t!("prefs.version", version = version).to_string(),
+            Some(status.into()),
+            action,
+            true,
+            cx,
+        ))
     }
 }
 
@@ -91,123 +187,237 @@ impl Render for SettingsPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = prefs::get(cx).clone();
         let broken = cx.global::<prefs::Prefs>().broken.clone();
-        let muted = cx.theme().muted_foreground;
-        let section = |title: String| {
-            div()
-                .text_lg()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(title)
-        };
-        let hint = |text: String| div().text_sm().text_color(muted).child(text);
+        let theme = cx.theme().clone();
         let library = env::library_dir(&settings).ok();
 
+        // Game & library.
+        let (game_hint, game_path) = match &self.game {
+            None => (t!("prefs.game_looking").to_string(), None),
+            Some(None) => (t!("prefs.game_missing").to_string(), None),
+            Some(Some(g)) => (
+                match g.version.as_ref() {
+                    Some(v) => t!("prefs.game_found", version = v.to_string()).to_string(),
+                    None => t!("prefs.game_found_unknown").to_string(),
+                },
+                Some(g.dir.clone()),
+            ),
+        };
+        let game_row = card_row(
+            t!("prefs.game_folder").to_string(),
+            Some(game_hint.into()),
+            h_flex()
+                .gap_3()
+                .children(game_path.map(|p| path_text(&p, cx)))
+                .child(
+                    Button::new("change-game")
+                        .outline()
+                        .label(t!("prefs.change").to_string())
+                        .on_click(cx.listener(|this, _, window, cx| this.change_game(window, cx))),
+                ),
+            true,
+            cx,
+        );
+        let moving = self.tasks.read(cx).is_running(crate::actions::LIBRARY_KEY);
+        let library_row = card_row(
+            t!("prefs.library_folder").to_string(),
+            Some(t!("prefs.library_hint").to_string().into()),
+            h_flex()
+                .gap_2()
+                .children(library.as_ref().map(|p| path_text(p, cx)))
+                .children(library.clone().map(|dir| {
+                    Button::new("open-library")
+                        .icon(IconName::FolderOpen)
+                        .ghost()
+                        .on_click(move |_, _, cx| cx.open_with_system(&dir))
+                }))
+                .child(
+                    Button::new("move-library")
+                        .outline()
+                        .label(t!("prefs.move").to_string())
+                        .loading(moving)
+                        .disabled(moving)
+                        .on_click(cx.listener(|this, _, window, cx| this.move_library(window, cx))),
+                ),
+            false,
+            cx,
+        );
+
+        // Mods.
+        let channel = settings.channel;
+        let channel_menu = Button::new("channel")
+            .outline()
+            .label(channel_label(channel))
+            .dropdown_caret(true)
+            .dropdown_menu(move |menu, _, _| {
+                Channel::ALL.iter().fold(menu, |menu, &c| {
+                    menu.item(
+                        PopupMenuItem::new(channel_label(c))
+                            .checked(c == channel)
+                            .on_click(move |_, window, cx| change(window, cx, |s| s.channel = c)),
+                    )
+                })
+            });
+        let days = settings.backups_days();
+        let days_menu = Button::new("backup-days")
+            .outline()
+            .label(days_label(days))
+            .dropdown_caret(true)
+            .dropdown_menu(move |menu, _, _| {
+                BACKUP_DAYS.iter().fold(menu, |menu, &d| {
+                    menu.item(
+                        PopupMenuItem::new(days_label(d))
+                            .checked(d == days)
+                            .on_click(move |_, window, cx| {
+                                change(window, cx, |s| s.backups_days = Some(d))
+                            }),
+                    )
+                })
+            });
+
+        // Appearance: a segmented switch.
+        let theme_switch = h_flex()
+            .p_0p5()
+            .gap_0p5()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .children(THEMES.iter().map(|&choice| {
+                let (id, label) = match choice {
+                    ThemeChoice::System => ("theme-system", t!("prefs.theme_system_short")),
+                    ThemeChoice::Light => ("theme-light", t!("prefs.theme_light")),
+                    ThemeChoice::Dark => ("theme-dark", t!("prefs.theme_dark")),
+                };
+                Button::new(id)
+                    .small()
+                    .label(label.to_string())
+                    .map(|b| {
+                        if settings.theme == choice {
+                            b.primary()
+                        } else {
+                            b.ghost()
+                        }
+                    })
+                    .on_click(move |_, window, cx| {
+                        change(window, cx, |s| s.theme = choice);
+                        prefs::apply_theme(window, cx);
+                    })
+            }));
+
+        let privacy_footer = h_flex()
+            .px_4()
+            .py_3()
+            .gap_4()
+            .justify_between()
+            .border_t_1()
+            .border_color(theme.border)
+            .text_sm()
+            .text_color(theme.muted_foreground)
+            .child(div().flex_1().child(if telemetry::available() {
+                t!("prefs.privacy_note").to_string()
+            } else {
+                format!(
+                    "{} {}",
+                    t!("prefs.privacy_note"),
+                    t!("prefs.no_telemetry_build")
+                )
+            }))
+            .child(
+                Button::new("privacy")
+                    .label(t!("prefs.what_is_sent").to_string())
+                    .link()
+                    .on_click(|_, _, cx| cx.open_url(PRIVACY_URL)),
+            );
+
+        let updates = self.render_updates(cx).into_any_element();
+        let group = |label: String, body: AnyElement| {
+            v_flex().gap_2().child(section_label(label, cx)).child(body)
+        };
         v_flex()
             .id("settings")
             .size_full()
-            .p_6()
+            .px_6()
+            .py_5()
             .gap_6()
+            .child(
+                div()
+                    .text_2xl()
+                    .font_weight(FontWeight::BOLD)
+                    .child(t!("nav.settings").to_string()),
+            )
             .children(
                 broken.map(|e| {
                     Alert::error("settings-broken", e).title(t!("prefs.broken").to_string())
                 }),
             )
-            .child(
-                v_flex()
-                    .gap_3()
-                    .child(section(t!("prefs.appearance").to_string()))
-                    .child(
-                        RadioGroup::horizontal("theme")
-                            .selected_index(THEMES.iter().position(|t| *t == settings.theme))
-                            .children(THEMES.iter().map(|choice| {
-                                Radio::new(match choice {
-                                    ThemeChoice::System => "system",
-                                    ThemeChoice::Light => "light",
-                                    ThemeChoice::Dark => "dark",
-                                })
-                                .label(match choice {
-                                    ThemeChoice::System => t!("prefs.theme_system").to_string(),
-                                    ThemeChoice::Light => t!("prefs.theme_light").to_string(),
-                                    ThemeChoice::Dark => t!("prefs.theme_dark").to_string(),
-                                })
-                            }))
-                            .on_click(|ix: &usize, window, cx| {
-                                let theme = THEMES[*ix];
-                                change(window, cx, |s| s.theme = theme);
-                                prefs::apply_theme(window, cx);
+            .child(group(
+                t!("prefs.game_library").to_string(),
+                card(cx)
+                    .child(game_row)
+                    .child(library_row)
+                    .into_any_element(),
+            ))
+            .child(group(
+                t!("prefs.mods").to_string(),
+                card(cx)
+                    .child(card_row(
+                        t!("prefs.channel").to_string(),
+                        Some(t!("prefs.channel_hint").to_string().into()),
+                        channel_menu,
+                        true,
+                        cx,
+                    ))
+                    .child(card_row(
+                        t!("prefs.backups_older").to_string(),
+                        Some(t!("prefs.backups_older_hint").to_string().into()),
+                        days_menu,
+                        false,
+                        cx,
+                    ))
+                    .into_any_element(),
+            ))
+            .child(group(
+                t!("prefs.appearance").to_string(),
+                card(cx)
+                    .child(card_row(
+                        t!("prefs.theme").to_string(),
+                        None,
+                        theme_switch,
+                        true,
+                        cx,
+                    ))
+                    .into_any_element(),
+            ))
+            .child(group(
+                t!("prefs.privacy_heading").to_string(),
+                card(cx)
+                    .child(card_row(
+                        t!("prefs.crash_reports").to_string(),
+                        Some(t!("prefs.crash_reports_hint").to_string().into()),
+                        Switch::new("crash-reports")
+                            .checked(settings.crash_reports)
+                            .on_click(|on: &bool, window, cx| {
+                                let on = *on;
+                                change(window, cx, |s| s.crash_reports = on);
                             }),
-                    ),
-            )
-            .child(
-                v_flex()
-                    .gap_3()
-                    .child(section(t!("prefs.privacy_heading").to_string()))
-                    .child(
-                        v_flex()
-                            .gap_1()
-                            .child(
-                                Switch::new("crash-reports")
-                                    .label(t!("prefs.crash_reports").to_string())
-                                    .checked(settings.crash_reports)
-                                    .on_click(|on: &bool, window, cx| {
-                                        let on = *on;
-                                        change(window, cx, |s| s.crash_reports = on);
-                                    }),
-                            )
-                            .child(hint(t!("prefs.crash_reports_hint").to_string())),
-                    )
-                    .child(
-                        v_flex()
-                            .gap_1()
-                            .child(
-                                Switch::new("usage-stats")
-                                    .label(t!("prefs.usage_stats").to_string())
-                                    .checked(settings.usage_stats)
-                                    .on_click(|on: &bool, window, cx| {
-                                        let on = *on;
-                                        change(window, cx, |s| s.usage_stats = on);
-                                    }),
-                            )
-                            .child(hint(t!("prefs.usage_stats_hint").to_string())),
-                    )
-                    .children(
-                        (!telemetry::available())
-                            .then(|| hint(t!("prefs.no_telemetry_build").to_string())),
-                    )
-                    .child(
-                        h_flex().child(
-                            Button::new("privacy")
-                                .icon(IconName::ExternalLink)
-                                .label(t!("prefs.privacy").to_string())
-                                .link()
-                                .on_click(|_, _, cx| cx.open_url(PRIVACY_URL)),
-                        ),
-                    ),
-            )
-            .child(
-                v_flex()
-                    .gap_3()
-                    .child(section(t!("prefs.library").to_string()))
-                    .child(
-                        h_flex()
-                            .gap_3()
-                            .child(
-                                div().font_family("monospace").text_sm().child(
-                                    library
-                                        .as_ref()
-                                        .map(|p| p.display().to_string())
-                                        .unwrap_or_default(),
-                                ),
-                            )
-                            .children(library.map(|dir| {
-                                Button::new("open-library")
-                                    .icon(IconName::FolderOpen)
-                                    .ghost()
-                                    .on_click(move |_, _, cx| cx.open_with_system(&dir))
-                            })),
-                    )
-                    .child(hint(t!("prefs.library_hint").to_string())),
-            )
-            .child(self.render_updates(cx))
+                        true,
+                        cx,
+                    ))
+                    .child(card_row(
+                        t!("prefs.usage_stats").to_string(),
+                        Some(t!("prefs.usage_stats_hint").to_string().into()),
+                        Switch::new("usage-stats")
+                            .checked(settings.usage_stats)
+                            .on_click(|on: &bool, window, cx| {
+                                let on = *on;
+                                change(window, cx, |s| s.usage_stats = on);
+                            }),
+                        false,
+                        cx,
+                    ))
+                    .child(privacy_footer)
+                    .into_any_element(),
+            ))
+            .child(group(t!("prefs.updates").to_string(), updates))
             .overflow_y_scrollbar()
     }
 }

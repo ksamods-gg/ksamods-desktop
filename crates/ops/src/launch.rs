@@ -126,7 +126,7 @@ pub fn start(
             &library.backups_dir(&inst.name),
             &inst.dir,
             "loader",
-            settings.backups_keep(),
+            settings.backups_days(),
         )?;
         on(Event::BackedUp { name: made.name });
     }

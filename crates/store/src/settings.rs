@@ -35,14 +35,15 @@ pub struct Settings {
     /// Discover shows cards instead of rows.
     #[serde(default)]
     pub discover_grid: bool,
-    /// Backups kept per instance (M8); unset means [`crate::backup::KEEP`].
+    /// Days backups are kept (0 keeps them all); unset means
+    /// [`crate::backup::MAX_DAYS`]. The newest backup always stays.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub backups_keep: Option<usize>,
+    pub backups_days: Option<u32>,
 }
 
 impl Settings {
-    pub fn backups_keep(&self) -> usize {
-        self.backups_keep.unwrap_or(crate::backup::KEEP)
+    pub fn backups_days(&self) -> u32 {
+        self.backups_days.unwrap_or(crate::backup::MAX_DAYS)
     }
 }
 

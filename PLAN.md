@@ -211,8 +211,24 @@ M4 status (2026-12-05), ticked by the owner:
 - [ ] Single instance with handover (behaviour reference: Borea `SingleInstance/Handover*`). The running app listens on `127.0.0.1:<random port>` and writes the port and a random token to the config dir. A second process sends its arguments with the token, then exits. The receiver accepts only `ksamods://` URLs and focuses its window. If nothing answers, the second process starts normally. Build this early, because double-starting the app hits it too.
 - [ ] GitHub device-flow sign-in; share a vehicle or save via ksamods.gg (follow RFC 0085 once it is settled)
  
+### M9 — Redesign (owner's mockups, 2026-12-05)
+The owner's 16 mockups set the look and add features. New operations still go into the CLI first.
+- [ ] Shell: sidebar "Playing" card (instance switcher, loader and mod count, Play, install progress), version and update state at the foot, page headers with a subtitle, tab counts
+- [ ] Discover: search with Ctrl+F, sort (recently updated, name), filters menu, tag chips, "N of M shown", "Installed in" pill with Open, inline install progress, restyled grid cards; Packs as cards with their mods and a warning when a pack pins older releases; Vehicles and Saves tabs (empty until ksamods.gg sharing, M8)
+- [ ] Mod page: breadcrumb, Overview / Changelog / Versions tabs, image gallery with thumbnails, side panel with Install, an "Into" instance picker, details and links
+- [ ] Install plan dialog: each mod with what happens to it, the checks (game build, conflicts, backup), download and disk size
+- [ ] Instances: list cards, header actions (Open folder, more menu, Play), Mods table with filter, "Check for updates" and "Add mods", the loader shown as a managed row; an "updates ready" banner; a launch-failed card (disable the mod and play, open the log, report to the author)
+- [ ] Log tab: level filter chips with counts, search, follow, copy, open file, reload
+- [ ] Backups tab: a table (what it contains, size, open folder); backups kept by age (a setting, default 30 days) instead of by count
+- [ ] Launch options tab: loader choice, launch arguments, duplicate, export, delete
+- [ ] Keep a game build per instance (moved here from Later)
+- [ ] Copy an instance's game settings to the game without mods (writes the game's own profile; needs the owner's OK, see Open questions)
+- [ ] Tasks: grouped by day, expandable rows with the instance and time, "Clear finished", an empty state; toasts with Play and Undo
+- [ ] Settings: sectioned cards, "Move..." for the library (takes instances and backups along), a segmented theme switch
+- [ ] First run: a three-step wizard (find the game, bring in your mods, pick a starting point)
+
 ### Later / maybe
-- Keep a game build per instance; game settings presets; screenshot gallery; 3D vehicle preview; translations beyond English (the strings are ready from M0).
+- Game settings presets; screenshot gallery; 3D vehicle preview; translations beyond English (the strings are ready from M0).
  
 ## Open questions
  

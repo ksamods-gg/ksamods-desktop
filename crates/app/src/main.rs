@@ -4,11 +4,12 @@ use std::path::PathBuf;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
+use gpui_kit::component::progress::Progress;
 use gpui_kit::component::sidebar::{Sidebar, SidebarMenu, SidebarMenuItem};
-use gpui_kit::component::tag::Tag;
-use gpui_kit::component::{Sizable, TitleBar, WindowExt};
+use gpui_kit::component::{ActiveTheme, Disableable, Sizable, TitleBar, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ksamods_ops::ksamods_store::logging::Crash;
@@ -28,6 +29,7 @@ mod self_update;
 mod settings_page;
 mod tasks;
 mod telemetry;
+mod ui;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -86,7 +88,7 @@ impl Shell {
         let discover = cx.new(|cx| discover::Discover::new(images, tasks.clone(), window, cx));
         let instances = cx.new(|cx| instances::Instances::new(tasks.clone(), window, cx));
         let tasks_page = cx.new(|cx| tasks::TasksPage::new(tasks.clone(), cx));
-        let settings_page = cx.new(settings_page::SettingsPage::new);
+        let settings_page = cx.new(|cx| settings_page::SettingsPage::new(tasks.clone(), cx));
         let prefs = cx.global::<prefs::Prefs>();
         let first_run = (!prefs.settings.setup_done && prefs.broken.is_none())
             .then(|| cx.new(|cx| first_run::FirstRun::new(window, cx)));
@@ -109,6 +111,8 @@ impl Shell {
                 },
             ),
             cx.observe(&tasks, |_, _, cx| cx.notify()),
+            cx.observe(&instances, |_, _, cx| cx.notify()),
+            cx.observe_global::<self_update::Updates>(|_, cx| cx.notify()),
             // "System" follows the OS, also when it changes.
             cx.observe_window_appearance(window, |_, window, cx| {
                 if prefs::get(cx).theme == ksamods_ops::ksamods_store::settings::Theme::System {
@@ -139,6 +143,128 @@ impl Shell {
         }
     }
 
+    /// The active instance at the top of the sidebar: switch it, play it.
+    fn playing_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let listed = self.instances.read(cx).listed();
+        let names: Vec<String> = listed
+            .map(|l| l.instances.iter().map(|i| i.name.clone()).collect())
+            .unwrap_or_default();
+        let active = listed.and_then(|l| {
+            let name = l.active.as_ref()?;
+            l.instances.iter().find(|i| &i.name == name)
+        });
+        let card = v_flex()
+            .gap_2()
+            .p_3()
+            .rounded_lg()
+            .border_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.muted_foreground)
+                    .child(t!("shell.playing").to_string()),
+            );
+        let Some(inst) = active else {
+            return card
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(t!("shell.no_active").to_string()),
+                )
+                .child(
+                    Button::new("go-instances")
+                        .label(t!("nav.instances").to_string())
+                        .w_full()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.page = Page::Instances;
+                            cx.notify();
+                        })),
+                )
+                .into_any_element();
+        };
+        let name = inst.name.clone();
+        let loader = inst.file.loader.as_ref().map_or_else(
+            || t!("shell.loader_auto").to_string(),
+            |l| format!("{} {}", l.id, l.version),
+        );
+        let mods = t!("shell.mods", count = inst.file.mods.len()).to_string();
+        let tasks = self.tasks.read(cx);
+        let playing = tasks.is_running(&actions::launch_key(&name));
+        let busy = tasks.running_for(&actions::mods_key(&name));
+        let is_busy = busy.is_some();
+        let tasks_entity = self.tasks.clone();
+        let switcher = Button::new("switch-instance")
+            .ghost()
+            .compact()
+            .label(name.clone())
+            .large()
+            .dropdown_caret(true)
+            .dropdown_menu(move |menu, _, _| {
+                names.iter().fold(menu, |menu, n| {
+                    let n = n.clone();
+                    let checked = n == name;
+                    let tasks = tasks_entity.clone();
+                    menu.item(
+                        PopupMenuItem::new(n.clone())
+                            .checked(checked)
+                            .on_click(move |_, _, cx| actions::activate(&tasks, n.clone(), cx)),
+                    )
+                })
+            });
+        let name = inst.name.clone();
+        card.child(
+            h_flex()
+                .justify_between()
+                .child(div().font_weight(FontWeight::BOLD).child(switcher))
+                .child(ui::active_tag(cx)),
+        )
+        .child(
+            div()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child(format!("{loader} · {mods}")),
+        )
+        .when_some(busy, |this, (title, progress)| {
+            this.child(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .text_sm()
+                            .child(div().truncate().child(title))
+                            .children(progress.map(|p| format!("{:.0}%", p * 100.))),
+                    )
+                    .child(
+                        Progress::new("playing-progress")
+                            .value(progress.unwrap_or(0.) * 100.)
+                            .loading(progress.is_none()),
+                    ),
+            )
+        })
+        .child(
+            Button::new("play-active")
+                .primary()
+                .w_full()
+                .icon(IconName::Play)
+                .label(if is_busy {
+                    t!("shell.play_after").to_string()
+                } else {
+                    t!("instances.play").to_string()
+                })
+                .loading(playing)
+                .disabled(playing || is_busy)
+                .on_click(
+                    cx.listener(move |this, _, _, cx| actions::play(&this.tasks, name.clone(), cx)),
+                ),
+        )
+        .into_any_element()
+    }
+
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let running = self.tasks.read(cx).running();
         let items = Page::ALL.map(|page| {
@@ -146,16 +272,39 @@ impl Shell {
                 .icon(page.icon())
                 .active(self.page == page)
                 .when(page == Page::Tasks && running > 0, |item| {
-                    item.suffix(move |_, _| Tag::info().small().child(running.to_string()))
+                    item.suffix(move |_, cx| {
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(running.to_string())
+                    })
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.page = page;
                     cx.notify();
                 }))
         });
+        let updates = self_update::get(cx);
+        let state = if updates.checking {
+            t!("shell.checking")
+        } else if updates.release.is_some() {
+            t!("shell.update_ready")
+        } else {
+            t!("shell.up_to_date")
+        };
         Sidebar::new("nav")
             .collapsible(false)
+            .header(self.playing_card(cx))
             .child(SidebarMenu::new().children(items))
+            .footer(
+                h_flex()
+                    .w_full()
+                    .justify_between()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(concat!("v", env!("CARGO_PKG_VERSION")))
+                    .child(state.to_string()),
+            )
     }
 
     fn page(&self) -> AnyElement {
@@ -257,6 +406,7 @@ fn main() {
         .with_assets(assets::AppAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            discover::bind_keys(cx);
 
             // gpui-kit leaves quitting to the app: quit once the last window is gone.
             cx.on_window_closed(|cx, _| {
@@ -275,6 +425,14 @@ fn main() {
             cx.set_global(prefs::load());
             cx.set_global(self_update::Updates::default());
             telemetry::app_started(cx);
+            cx.background_spawn(async {
+                match ksamods_ops::env::prune_backups() {
+                    Ok(0) => {}
+                    Ok(gone) => tracing::info!(gone, "deleted old backups"),
+                    Err(error) => tracing::warn!(?error, "couldn't prune backups"),
+                }
+            })
+            .detach();
             if let Some(crash) = &last_crash {
                 telemetry::crash(crash, cx);
             }

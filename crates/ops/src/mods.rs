@@ -24,7 +24,7 @@ pub struct Target {
     pub instance: Instance,
     pub game: Option<Game>,
     pub channel: Channel,
-    backups_keep: usize,
+    backups_days: u32,
     lock: Option<LibraryLock>,
 }
 
@@ -44,7 +44,7 @@ pub fn target(name: Option<&str>, lock: bool, on: OnEvent) -> Result<Target, Err
         instance,
         game,
         channel: settings.channel,
-        backups_keep: settings.backups_keep(),
+        backups_days: settings.backups_days(),
         lock,
     })
 }
@@ -77,15 +77,15 @@ impl Target {
 
     /// Zips the instance's saves, vehicles and lists (M8).
     pub fn backup(&self, reason: &str, on: OnEvent) -> Result<Backup, Error> {
-        self.backup_keeping(reason, self.backups_keep, on)
+        self.backup_keeping(reason, self.backups_days, on)
     }
 
-    fn backup_keeping(&self, reason: &str, keep: usize, on: OnEvent) -> Result<Backup, Error> {
+    fn backup_keeping(&self, reason: &str, max_days: u32, on: OnEvent) -> Result<Backup, Error> {
         let made = backup::create(
             &self.library.backups_dir(&self.instance.name),
             &self.instance.dir,
             reason,
-            keep,
+            max_days,
         )?;
         on(Event::BackedUp {
             name: made.name.clone(),
@@ -124,9 +124,8 @@ impl Target {
         plan: &Plan,
         on: OnEvent,
     ) -> Result<(), Error> {
-        // One over the limit, so the backup being restored isn't the one
-        // that makes room.
-        self.backup_keeping("restore", self.backups_keep + 1, on)?;
+        // Nothing is pruned now: the backup being restored must stay.
+        self.backup_keeping("restore", 0, on)?;
         backup::restore(&from.path, &self.instance.dir)?;
         if !plan.steps.is_empty() {
             self.run_as(index, plan, None, on)?;
@@ -497,13 +496,22 @@ pub fn fetch_one(
         size,
     });
     let archive = store.join(".downloads").join(format!("{sha256_lower}.zip"));
-    ksamods_index::download::fetch(agent, &urls, sha256, &archive).map_err(|error| {
-        tracing::error!(%error, mod_id = id, "download failed");
-        FetchError::Download {
+    let progress = |done| {
+        on(Event::Progress {
             id: id.to_string(),
-            error,
-        }
-    })?;
+            done,
+            total: size,
+        })
+    };
+    ksamods_index::download::fetch_with(agent, &urls, sha256, &archive, &progress).map_err(
+        |error| {
+            tracing::error!(%error, mod_id = id, "download failed");
+            FetchError::Download {
+                id: id.to_string(),
+                error,
+            }
+        },
+    )?;
     let root = release
         .install
         .as_ref()

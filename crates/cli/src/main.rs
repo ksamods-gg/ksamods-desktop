@@ -193,11 +193,17 @@ enum SetKey {
     #[command(about = t!("cli.set_game").to_string())]
     Game { dir: String },
     #[command(about = t!("cli.set_library").to_string())]
-    Library { dir: String },
+    Library {
+        dir: String,
+        /// Move the instances and backups there too, instead of starting an
+        /// empty library.
+        #[arg(long = "move", help = t!("cli.library_move").to_string())]
+        move_it: bool,
+    },
     #[command(about = t!("cli.set_channel").to_string())]
     Channel { channel: String },
-    #[command(about = t!("cli.set_backups_keep").to_string())]
-    BackupsKeep { count: String },
+    #[command(about = t!("cli.set_backups_days").to_string())]
+    BackupsDays { days: String },
 }
 
 #[derive(Clone, clap::ValueEnum)]
@@ -205,7 +211,7 @@ enum UnsetKey {
     Game,
     Library,
     Channel,
-    BackupsKeep,
+    BackupsDays,
 }
 
 #[derive(Subcommand)]
@@ -312,21 +318,22 @@ fn main() -> ExitCode {
                 SettingsAction::Show { json } => game_cmds::settings_show(json),
                 SettingsAction::Set { key } => match key {
                     SetKey::Game { dir } => game_cmds::settings_set(game_cmds::Key::Game, &dir),
-                    SetKey::Library { dir } => {
+                    SetKey::Library { dir, move_it: true } => game_cmds::library_move(&dir),
+                    SetKey::Library { dir, .. } => {
                         game_cmds::settings_set(game_cmds::Key::Library, &dir)
                     }
                     SetKey::Channel { channel } => {
                         game_cmds::settings_set(game_cmds::Key::Channel, &channel)
                     }
-                    SetKey::BackupsKeep { count } => {
-                        game_cmds::settings_set(game_cmds::Key::BackupsKeep, &count)
+                    SetKey::BackupsDays { days } => {
+                        game_cmds::settings_set(game_cmds::Key::BackupsDays, &days)
                     }
                 },
                 SettingsAction::Unset { key } => game_cmds::settings_unset(match key {
                     UnsetKey::Game => game_cmds::Key::Game,
                     UnsetKey::Library => game_cmds::Key::Library,
                     UnsetKey::Channel => game_cmds::Key::Channel,
-                    UnsetKey::BackupsKeep => game_cmds::Key::BackupsKeep,
+                    UnsetKey::BackupsDays => game_cmds::Key::BackupsDays,
                 }),
             }
         }

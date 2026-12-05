@@ -549,7 +549,12 @@ impl Instances {
         .detach();
     }
 
-    fn select(&mut self, name: String, cx: &mut Context<Self>) {
+    /// What the instance list last read, for the sidebar.
+    pub fn listed(&self) -> Option<&Listed> {
+        self.listed.as_ref()
+    }
+
+    pub fn select(&mut self, name: String, cx: &mut Context<Self>) {
         self.selected = Some(name);
         self.logs = None;
         self.backups = None;

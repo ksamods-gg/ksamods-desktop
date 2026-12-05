@@ -32,6 +32,32 @@ pub fn mods_key(instance: &str) -> String {
     format!("mods:{}", instance.to_lowercase())
 }
 
+/// The key of a running library move.
+pub const LIBRARY_KEY: &str = "library";
+
+/// Moves the library with its instances and backups (M9).
+pub fn move_library(tasks: &Entity<Tasks>, to: std::path::PathBuf, cx: &mut App) {
+    let title = t!("tasks.move_library").to_string();
+    tasks.update(cx, |tasks, cx| {
+        tasks.run(
+            title,
+            LIBRARY_KEY.to_string(),
+            true,
+            move |say| {
+                let (moved, missing) = ksamods_ops::env::move_library(&to).map_err(err)?;
+                if !missing.is_empty() {
+                    say(
+                        t!("settings.library_missing", list = missing.join(", ")).to_string(),
+                        true,
+                    );
+                }
+                Ok(t!("settings.library_moved", dir = moved.root().display()).to_string())
+            },
+            cx,
+        )
+    });
+}
+
 pub fn launch_key(instance: &str) -> String {
     format!("launch:{}", instance.to_lowercase())
 }
@@ -71,6 +97,7 @@ pub fn install(tasks: &Entity<Tasks>, instance: String, id: String, cx: &mut App
     let title = t!("tasks.install", id = id, name = instance).to_string();
     let key = mods_key(&instance);
     let stats = telemetry::usage_on(cx);
+    let about = id.clone();
     tasks.update(cx, |tasks, cx| {
         tasks.run(
             title,
@@ -89,8 +116,18 @@ pub fn install(tasks: &Entity<Tasks>, instance: String, id: String, cx: &mut App
                 Ok(done)
             },
             cx,
-        )
+        );
+        tasks.about(about);
     });
+}
+
+/// What installing `id` into `instance` would do, for the plan dialog.
+pub fn plan_install(instance: &str, id: &str) -> Result<(Plan, Index), String> {
+    let target = mods::target(Some(instance), false, &|_| {}).map_err(err)?;
+    let index = index(&|_| {})?;
+    let wants = mods::wants(&[id.to_string()]);
+    let plan = target.plan_install(&index, &wants, &Choices::default());
+    Ok((plan, index))
 }
 
 pub fn remove(tasks: &Entity<Tasks>, instance: String, id: String, cx: &mut App) {

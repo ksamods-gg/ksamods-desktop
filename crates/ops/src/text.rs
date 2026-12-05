@@ -54,6 +54,7 @@ pub fn store_error(error: &ksamods_store::Error) -> String {
             profile = profile.display()
         ),
         E::Unmanaged { path } => t!("store.err_unmanaged", path = path.display()),
+        E::BadMoveTarget { to } => t!("store.err_bad_move", to = to.display()),
     }
     .to_string()
 }
@@ -156,7 +157,9 @@ pub fn event(event: &Event) -> Option<(String, bool)> {
             ),
             false,
         ),
-        Event::Downloaded { .. } | Event::Started { .. } => return None,
+        Event::Downloaded { .. } | Event::Progress { .. } | Event::Started { .. } => {
+            return None;
+        }
         Event::IndexStale(reason) => (t!("index.stale", reason = reason), true),
         Event::NoGame => (t!("plan.no_game"), true),
         Event::BackedUp { name } => (t!("backup.made", name = name), false),

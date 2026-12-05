@@ -85,6 +85,12 @@ pub enum Event {
         version: String,
         size: u64,
     },
+    /// Bytes of a download received so far, out of `total`.
+    Progress {
+        id: String,
+        done: u64,
+        total: u64,
+    },
     Downloaded {
         id: String,
     },

@@ -34,6 +34,38 @@ pub fn library(settings: &Settings) -> Result<Library, Error> {
     Ok(Library::open(library_dir(settings)?, profile.as_deref())?)
 }
 
+/// Moves the library, with its instances and backups, to `to` and points
+/// the settings at it. Refuses a place inside the game's own profile.
+/// Also returns `instance/mod` for mods whose store copy was already gone.
+pub fn move_library(to: &std::path::Path) -> Result<(Library, Vec<String>), Error> {
+    let (mut settings, path) = load_settings()?;
+    let profile = ksamods_game::shared_profile_dir();
+    // Checks the new place the same way the library itself is checked.
+    Library::open(to, profile.as_deref())?;
+    let library = library(&settings)?;
+    let lock = library.lock()?;
+    let (moved, missing) = library.move_to(lock, to)?;
+    settings.library_dir = Some(moved.root().to_path_buf());
+    settings.save(&path)?;
+    Ok((moved, missing))
+}
+
+/// Deletes every instance's backups older than the setting allows (the app
+/// does this at start). Returns how many went.
+pub fn prune_backups() -> Result<usize, Error> {
+    let (settings, _) = load_settings()?;
+    let library = library(&settings)?;
+    let (instances, _) = library.instances()?;
+    let mut gone = 0;
+    for instance in instances {
+        gone += ksamods_store::backup::prune(
+            &library.backups_dir(&instance.name),
+            settings.backups_days(),
+        )?;
+    }
+    Ok(gone)
+}
+
 /// The instance named, or the active one.
 pub fn instance(
     settings: &Settings,

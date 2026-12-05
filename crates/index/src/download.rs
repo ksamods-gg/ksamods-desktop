@@ -25,6 +25,17 @@ pub fn agent() -> ureq::Agent {
 /// (RFC 0031: any source with matching bytes is fine). `dest` only appears
 /// once the bytes are checked.
 pub fn fetch(agent: &ureq::Agent, urls: &[&str], sha256: &str, dest: &Path) -> Result<(), Error> {
+    fetch_with(agent, urls, sha256, dest, &|_| {})
+}
+
+/// [`fetch`], calling `progress` with the bytes received so far.
+pub fn fetch_with(
+    agent: &ureq::Agent,
+    urls: &[&str],
+    sha256: &str,
+    dest: &Path,
+    progress: &dyn Fn(u64),
+) -> Result<(), Error> {
     let part = dest.with_extension("part");
     let io = |path: &Path| {
         let path = path.to_path_buf();
@@ -35,7 +46,7 @@ pub fn fetch(agent: &ureq::Agent, urls: &[&str], sha256: &str, dest: &Path) -> R
     }
     let mut last = None;
     for url in urls {
-        match fetch_one(agent, url, &part) {
+        match fetch_one(agent, url, &part, progress) {
             Ok(actual) if actual.eq_ignore_ascii_case(sha256) => {
                 return std::fs::rename(&part, dest).map_err(io(dest));
             }
@@ -55,7 +66,12 @@ pub fn fetch(agent: &ureq::Agent, urls: &[&str], sha256: &str, dest: &Path) -> R
 }
 
 /// Streams the body to `path` and returns its sha256 in lower-case hex.
-fn fetch_one(agent: &ureq::Agent, url: &str, path: &Path) -> Result<String, Error> {
+fn fetch_one(
+    agent: &ureq::Agent,
+    url: &str,
+    path: &Path,
+    progress: &dyn Fn(u64),
+) -> Result<String, Error> {
     let network = |e: ureq::Error| match e {
         ureq::Error::StatusCode(status) => Error::Status {
             url: url.to_string(),
@@ -74,6 +90,7 @@ fn fetch_one(agent: &ureq::Agent, url: &str, path: &Path) -> Result<String, Erro
     })?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 64 * 1024];
+    let mut received = 0u64;
     loop {
         let n = body.read(&mut buf).map_err(|e| Error::Network {
             url: url.to_string(),
@@ -83,6 +100,8 @@ fn fetch_one(agent: &ureq::Agent, url: &str, path: &Path) -> Result<String, Erro
             break;
         }
         hasher.update(&buf[..n]);
+        received += n as u64;
+        progress(received);
         file.write_all(&buf[..n]).map_err(|source| Error::Io {
             path: path.to_path_buf(),
             source,

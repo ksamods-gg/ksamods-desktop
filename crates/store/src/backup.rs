@@ -15,8 +15,8 @@ use crate::manifest;
 
 /// The folders a backup holds whole.
 const FOLDERS: [&str; 2] = ["saves", "vehicles"];
-/// The kept count when settings don't say.
-pub const KEEP: usize = 5;
+/// How many days backups are kept when settings don't say.
+pub const MAX_DAYS: u32 = 30;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Backup {
@@ -31,8 +31,13 @@ pub struct Backup {
 }
 
 /// Zips the instance in `instance_dir` into `dir` as
-/// `<unix seconds>-<reason>.zip`, then deletes all but the newest `keep`.
-pub fn create(dir: &Path, instance_dir: &Path, reason: &str, keep: usize) -> Result<Backup, Error> {
+/// `<unix seconds>-<reason>.zip`, then [`prune`]s with `max_days`.
+pub fn create(
+    dir: &Path,
+    instance_dir: &Path,
+    reason: &str,
+    max_days: u32,
+) -> Result<Backup, Error> {
     fs::create_dir_all(dir).map_err(Error::io(dir))?;
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -49,9 +54,7 @@ pub fn create(dir: &Path, instance_dir: &Path, reason: &str, keep: usize) -> Res
         let _ = fs::remove_file(&tmp);
         return Err(Error::Io { path, source: e });
     }
-    for old in list(dir)?.into_iter().skip(keep.max(1)) {
-        let _ = fs::remove_file(old.path);
-    }
+    prune(dir, max_days)?;
     let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
     Ok(Backup {
         name: path
@@ -64,6 +67,30 @@ pub fn create(dir: &Path, instance_dir: &Path, reason: &str, keep: usize) -> Res
         reason: reason.into(),
         size,
     })
+}
+
+/// Deletes backups older than `max_days` (0 keeps them all), but never the
+/// newest one. Returns how many went.
+pub fn prune(dir: &Path, max_days: u32) -> Result<usize, Error> {
+    if max_days == 0 {
+        return Ok(0);
+    }
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let cutoff = now.saturating_sub(u64::from(max_days) * 24 * 60 * 60);
+    let mut gone = 0;
+    for old in list(dir)?
+        .into_iter()
+        .skip(1)
+        .filter(|b| b.created_at < cutoff)
+    {
+        if fs::remove_file(&old.path).is_ok() {
+            gone += 1;
+        }
+    }
+    Ok(gone)
 }
 
 fn write_zip(path: &Path, instance_dir: &Path) -> io::Result<()> {
@@ -223,7 +250,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn create_keep_and_restore() {
+    fn create_prune_and_restore() {
         let base = std::env::temp_dir().join(format!("ksamods-backup-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         let (inst, dir) = (base.join("inst"), base.join("backups"));
@@ -235,13 +262,19 @@ mod tests {
             .save(&inst.join(instance::FILE_NAME))
             .unwrap();
 
-        let first = create(&dir, &inst, "update", 2).unwrap();
-        create(&dir, &inst, "remove", 2).unwrap();
-        create(&dir, &inst, "manual", 2).unwrap();
+        // An old backup alone is kept: the newest one never goes.
+        let first = create(&dir, &inst, "update", 30).unwrap();
+        let old = dir.join("1000-update.zip");
+        fs::rename(&first.path, &old).unwrap();
+        assert_eq!(prune(&dir, 30).unwrap(), 0);
+        // Once there's a newer one, the old one goes; 0 days keeps all.
+        create(&dir, &inst, "remove", 0).unwrap();
+        assert!(old.exists());
+        create(&dir, &inst, "manual", 30).unwrap();
         let kept = list(&dir).unwrap();
         assert_eq!(kept.len(), 2);
         assert_eq!(kept[0].reason, "manual");
-        assert!(!first.path.exists());
+        assert!(!old.exists());
 
         let newest = find(&dir, kept[0].name.trim_end_matches(".zip"))
             .unwrap()

@@ -23,8 +23,30 @@ pub type Say<'a> = &'a (dyn Fn(String, bool) + Sync);
 /// Turns ops events into lines for `say`.
 pub fn events<'a>(say: Say<'a>) -> impl Fn(Event) + Sync + 'a {
     move |e| {
+        if let Event::Progress { done, total, .. } = e {
+            // ponytail: progress rides the line channel with a marker that
+            // `run` turns back into a fraction; a second channel if anything
+            // else ever needs to travel this way.
+            if total > 0 {
+                say(format!("{PROGRESS}{}", done as f32 / total as f32), false);
+            }
+            return;
+        }
         if let Some((text, warning)) = ksamods_ops::text::event(&e) {
             say(text, warning)
+        }
+    }
+}
+
+/// Starts a `say` line that carries a download's progress, not text.
+const PROGRESS: char = '\u{1}';
+
+/// Adds what a task said to it: lines, and the newest progress.
+fn take(task: &mut Task, said: Vec<(String, bool)>) {
+    for (line, warning) in said {
+        match line.strip_prefix(PROGRESS) {
+            Some(p) => task.progress = p.parse::<f32>().ok().map(|p| p.min(1.)),
+            None => task.lines.push((line, warning)),
         }
     }
 }
@@ -46,6 +68,10 @@ pub struct Task {
     pub state: State,
     /// Show a toast when it succeeds, not only when it fails.
     pub announce: bool,
+    /// From 0 to 1, while a download reports it.
+    pub progress: Option<f32>,
+    /// The mod a task is about, such as the one being installed.
+    pub about: Option<String>,
 }
 
 /// A task ended.
@@ -86,6 +112,8 @@ impl Tasks {
             lines: Vec::new(),
             state: State::Running,
             announce,
+            progress: None,
+            about: None,
         });
         cx.notify();
 
@@ -111,7 +139,7 @@ impl Tasks {
                     && this
                         .update(cx, |this, cx| {
                             if let Some(task) = this.get(id) {
-                                task.lines.extend(lines);
+                                take(task, lines);
                             }
                             cx.notify();
                         })
@@ -124,7 +152,7 @@ impl Tasks {
             let lines: Vec<_> = said.lock().unwrap().drain(..).collect();
             let _ = this.update(cx, |this, cx| {
                 let Some(task) = this.get(id) else { return };
-                task.lines.extend(lines);
+                take(task, lines);
                 let (ok, message) = match result {
                     Ok(m) => (true, m),
                     Err(e) => (false, e),
@@ -163,6 +191,36 @@ impl Tasks {
         self.list
             .iter()
             .any(|t| t.key == key && matches!(t.state, State::Running))
+    }
+
+    /// Marks the newest task as about `id`.
+    pub fn about(&mut self, id: String) {
+        if let Some(task) = self.list.last_mut() {
+            task.about = Some(id);
+        }
+    }
+
+    /// How far a running task about mod `id` (case-insensitive) is, when
+    /// one runs: `Some(None)` while it can't tell.
+    pub fn progress_of(&self, id: &str) -> Option<Option<f32>> {
+        self.list
+            .iter()
+            .find(|t| {
+                matches!(t.state, State::Running)
+                    && t.about
+                        .as_deref()
+                        .is_some_and(|a| a.eq_ignore_ascii_case(id))
+            })
+            .map(|t| t.progress)
+    }
+
+    /// The running task with this key: its title, and how far along it is
+    /// when that's known.
+    pub fn running_for(&self, key: &str) -> Option<(String, Option<f32>)> {
+        self.list
+            .iter()
+            .find(|t| t.key == key && matches!(t.state, State::Running))
+            .map(|t| (t.title.clone(), t.progress))
     }
 
     fn clear_finished(&mut self, cx: &mut Context<Self>) {

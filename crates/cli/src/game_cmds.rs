@@ -92,7 +92,7 @@ pub enum Key {
     Game,
     Library,
     Channel,
-    BackupsKeep,
+    BackupsDays,
 }
 
 pub fn settings_show(json: bool) -> Result<(), Reported> {
@@ -120,7 +120,13 @@ pub fn settings_show(json: bool) -> Result<(), Reported> {
         settings.active_instance.as_deref().unwrap_or(&unset)
     );
     println!("  channel   {}", settings.channel);
-    println!("  backups   {}", settings.backups_keep());
+    println!(
+        "  backups   {}",
+        match settings.backups_days() {
+            0 => t!("settings.backups_forever").to_string(),
+            days => t!("settings.backups_days", count = days).to_string(),
+        }
+    );
     Ok(())
 }
 
@@ -156,14 +162,12 @@ pub fn settings_set(key: Key, value: &str) -> Result<(), Reported> {
             println!("{}", t!("settings.channel_set", channel = channel));
             settings.channel = channel;
         }
-        Key::BackupsKeep => {
-            let count = value
-                .parse::<usize>()
-                .ok()
-                .filter(|n| *n >= 1)
-                .ok_or_else(|| fail(t!("settings.bad_backups_keep", value = value)))?;
-            println!("{}", t!("settings.backups_keep_set", count = count));
-            settings.backups_keep = Some(count);
+        Key::BackupsDays => {
+            let days = value
+                .parse::<u32>()
+                .map_err(|_| fail(t!("settings.bad_backups_days", value = value)))?;
+            println!("{}", t!("settings.backups_days_set", count = days));
+            settings.backups_days = Some(days);
         }
     }
     setup::save_settings(&settings, &path)
@@ -178,10 +182,28 @@ pub fn settings_unset(key: Key) -> Result<(), Reported> {
             settings.active_instance = None;
         }
         Key::Channel => settings.channel = Channel::default(),
-        Key::BackupsKeep => settings.backups_keep = None,
+        Key::BackupsDays => settings.backups_days = None,
     }
     setup::save_settings(&settings, &path)?;
     println!("{}", t!("settings.unset_done"));
+    Ok(())
+}
+
+/// `settings set library <dir> --move`.
+pub fn library_move(value: &str) -> Result<(), Reported> {
+    let dir = absolute(value)?;
+    println!("{}", t!("settings.library_moving", dir = dir.display()));
+    let (moved, missing) = ksamods_ops::env::move_library(&dir).map_err(setup::ops_failed)?;
+    println!(
+        "{}",
+        t!("settings.library_moved", dir = moved.root().display())
+    );
+    if !missing.is_empty() {
+        println!(
+            "{}",
+            t!("settings.library_missing", list = missing.join(", "))
+        );
+    }
     Ok(())
 }
 

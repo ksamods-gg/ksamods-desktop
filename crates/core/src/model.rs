@@ -278,6 +278,9 @@ pub struct Release {
     pub dependencies: Vec<Dependency>,
     #[serde(default)]
     pub changelog: Option<String>,
+    /// The release notes themselves, as Markdown, when the index has them.
+    #[serde(default)]
+    pub changelog_text: Option<String>,
     #[serde(default)]
     pub yanked: bool,
     #[serde(default)]
@@ -477,6 +480,7 @@ pub mod test_support {
             loader: None,
             dependencies: Vec::new(),
             changelog: None,
+            changelog_text: None,
             yanked: false,
             yanked_reason: None,
         }

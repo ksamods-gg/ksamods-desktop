@@ -33,6 +33,10 @@ pub enum Error {
     InsideSharedProfile { library: PathBuf, profile: PathBuf },
     #[error("{path} is there already and ksamods didn't put it there")]
     Unmanaged { path: PathBuf },
+    #[error(
+        "can't move the library to {to}: it must be an empty folder outside the current library"
+    )]
+    BadMoveTarget { to: PathBuf },
 }
 
 impl Error {

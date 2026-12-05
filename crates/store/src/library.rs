@@ -171,6 +171,73 @@ impl Library {
         Ok(())
     }
 
+    /// Moves the whole library (store, instances, backups) to `to`, which
+    /// must be missing or an empty folder outside this library. A rename when
+    /// it's on the same drive; otherwise a copy, then the old one is deleted.
+    /// Links point at store paths, so every linked mod is linked again.
+    pub fn move_to(self, lock: LibraryLock, to: &Path) -> Result<(Library, Vec<String>), Error> {
+        let empty = fs::read_dir(to).map_or(true, |mut d| d.next().is_none());
+        if !empty || is_within(to, &self.root) || is_within(&self.root, to) {
+            return Err(Error::BadMoveTarget {
+                to: to.to_path_buf(),
+            });
+        }
+        // The lock file lives in the library; let go of it before moving.
+        drop(lock);
+        let _ = fs::remove_dir(to);
+        if let Some(parent) = to.parent() {
+            fs::create_dir_all(parent).map_err(Error::io(parent))?;
+        }
+        if fs::rename(&self.root, to).is_err() {
+            // Another drive. Links aren't copied: they're made again below.
+            copy_tree(&self.root, to).map_err(Error::io(to))?;
+            fs::remove_dir_all(&self.root).map_err(Error::io(&self.root))?;
+        }
+        let moved = Library {
+            root: to.to_path_buf(),
+        };
+        let missing = moved.relink();
+        Ok((moved, missing))
+    }
+
+    /// Links every linked mod to its store entry again, or copies it when a
+    /// link can't be made. Returns `instance/mod` for each mod whose store
+    /// entry is gone; those are left alone (reinstall them).
+    fn relink(&self) -> Vec<String> {
+        let mut missing = Vec::new();
+        let Ok((instances, _)) = self.instances() else {
+            return missing;
+        };
+        let store = self.store_dir();
+        for instance in instances {
+            for (id, entry) in instance.file.mods.iter().filter(|(_, m)| !m.copy) {
+                let from = mod_store::entry_dir(&store, id, &entry.version, &entry.sha256);
+                if !from.is_dir() {
+                    tracing::warn!(
+                        instance = instance.name,
+                        mod_id = id,
+                        "store entry gone; not relinked"
+                    );
+                    missing.push(format!("{}/{id}", instance.name));
+                    continue;
+                }
+                let dir = instance.dir.join("mods").join(id);
+                // A junction or symlink is removed as a link; it never
+                // follows into the old store.
+                if dir.symlink_metadata().is_ok() {
+                    let _ = fs::remove_dir(&dir).or_else(|_| fs::remove_file(&dir));
+                }
+                if let Err(error) = mod_store::link_dir(&from, &dir) {
+                    tracing::warn!(%error, mod_id = id, "couldn't link; making a private copy");
+                    if mod_store::copy_dir(&from, &dir).is_err() {
+                        missing.push(format!("{}/{id}", instance.name));
+                    }
+                }
+            }
+        }
+        missing
+    }
+
     /// Saves flag changes (enabled, pinned) made to `instance.file.mods`.
     pub fn save_mods(
         &self,
@@ -411,6 +478,39 @@ impl Library {
 
 /// Whether `path` is `base` or below it, compared after resolving what can be
 /// resolved and ignoring case (Windows folders are case-insensitive).
+/// Copies `from` into `to`, skipping links: they point at the old place.
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let dest = to.join(entry.file_name());
+        if kind.is_symlink() || is_junction(&entry.path()) {
+            continue;
+        }
+        if kind.is_dir() {
+            copy_tree(&entry.path(), &dest)?;
+        } else {
+            fs::copy(entry.path(), &dest)?;
+        }
+    }
+    Ok(())
+}
+
+/// Windows junctions aren't symlinks to `file_type`, but they are reparse
+/// points.
+#[cfg(windows)]
+fn is_junction(path: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const REPARSE_POINT: u32 = 0x400;
+    fs::symlink_metadata(path).is_ok_and(|m| m.file_attributes() & REPARSE_POINT != 0)
+}
+
+#[cfg(not(windows))]
+fn is_junction(_: &Path) -> bool {
+    false
+}
+
 fn is_within(path: &Path, base: &Path) -> bool {
     let resolve = |p: &Path| {
         // The path may not exist yet; resolve its nearest existing ancestor.
@@ -499,6 +599,52 @@ mod tests {
 
         drop(lock);
         fs::remove_dir_all(lib.root()).unwrap();
+    }
+
+    #[test]
+    fn moving_relinks_mods_to_the_new_store() {
+        let lib = library("move");
+        let lock = lib.lock().unwrap();
+        let mut inst = lib.create(&lock, "Career").unwrap();
+        let from = mod_store::entry_dir(&lib.store_dir(), "M", "1.0.0", "abcdef123456");
+        fs::create_dir_all(&from).unwrap();
+        fs::write(from.join("mod.toml"), "x").unwrap();
+        let entry = ModEntry {
+            version: "1.0.0".into(),
+            sha256: "abcdef123456".into(),
+            enabled: true,
+            pinned: false,
+            dependency: false,
+            copy: false,
+            from_pack: false,
+        };
+        let change = Change::Add {
+            id: "M".into(),
+            entry,
+            from,
+        };
+        lib.apply(&lock, &mut inst, &[change], None).unwrap();
+
+        let to = lib.root().with_file_name(format!(
+            "{}-moved",
+            lib.root().file_name().unwrap().to_string_lossy()
+        ));
+        let _ = fs::remove_dir_all(&to);
+        let old = lib.root().to_path_buf();
+        drop(lock);
+        let again = Library::open(&old, None).unwrap();
+        let lock = again.lock().unwrap();
+        assert!(matches!(
+            again.move_to(lock, &old.join("inside")),
+            Err(Error::BadMoveTarget { .. })
+        ));
+        let lock = lib.lock().unwrap();
+        let (moved, missing) = lib.move_to(lock, &to).unwrap();
+        assert!(missing.is_empty());
+        assert!(!old.exists());
+        let link = moved.root().join("instances/Career/mods/M/mod.toml");
+        assert_eq!(fs::read_to_string(link).unwrap(), "x");
+        fs::remove_dir_all(moved.root()).unwrap();
     }
 
     #[test]
