@@ -229,6 +229,9 @@ pub struct Images {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Image {
+    /// What a description's `ksa-image:<id>` refers to (RFC 0058); icons have none.
+    #[serde(default)]
+    pub id: Option<String>,
     pub url: String,
     pub sha256: String,
     #[serde(default)]

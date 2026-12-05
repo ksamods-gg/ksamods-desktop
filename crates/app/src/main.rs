@@ -12,6 +12,7 @@ use rust_i18n::t;
 
 rust_i18n::i18n!("../../locales", fallback = "en");
 
+mod assets;
 mod discover;
 mod images;
 
@@ -160,7 +161,7 @@ fn main() {
     );
 
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(assets::AppAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
 

@@ -12,7 +12,9 @@ use ksamods_ops::ksamods_core::model::Image;
 /// Cached images not shown for this long are deleted at startup.
 const UNUSED_FOR: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
-enum Slot {
+/// Where an image is at.
+#[derive(Clone)]
+pub enum Slot {
     Loading,
     Ready(PathBuf),
     Failed,
@@ -23,12 +25,22 @@ pub struct Images {
     slots: HashMap<String, Slot>,
 }
 
+/// `<app dir>/cache/images`, or `None` without an app folder.
+fn cache_dir() -> Option<PathBuf> {
+    ksamods_ops::ksamods_store::paths::app_dir()
+        .map(|d| d.join("cache").join("images"))
+        .inspect_err(|error| tracing::warn!(%error, "no image cache"))
+        .ok()
+}
+
+/// 64 hex digits, so safe to use as a file name.
+fn is_sha256(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 impl Images {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let dir = ksamods_ops::ksamods_store::paths::app_dir()
-            .map(|d| d.join("cache").join("images"))
-            .inspect_err(|error| tracing::warn!(%error, "no image cache"))
-            .ok();
+        let dir = cache_dir();
         if let Some(dir) = dir.clone() {
             cx.background_spawn(async move { prune(&dir, SystemTime::now()) })
                 .detach();
@@ -39,23 +51,19 @@ impl Images {
         }
     }
 
-    /// The cached file for `image`, or `None` while it loads or if it can't.
-    /// The first call starts the download; the entity notifies when it ends.
-    pub fn get(&mut self, image: &Image, cx: &mut Context<Self>) -> Option<PathBuf> {
+    /// The cached file for `image`, once it's there. The first call starts
+    /// the download; the entity notifies when it ends.
+    pub fn get(&mut self, image: &Image, cx: &mut Context<Self>) -> Slot {
         let sha = image.sha256.to_lowercase();
-        match self.slots.get(&sha) {
-            Some(Slot::Ready(path)) => return Some(path.clone()),
-            Some(_) => return None,
-            None => {}
+        if let Some(slot) = self.slots.get(&sha) {
+            return slot.clone();
         }
         // The hash names the file, so it must be nothing but a hash.
         let dir = match &self.dir {
-            Some(dir) if sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()) => {
-                dir.clone()
-            }
+            Some(dir) if is_sha256(&sha) => dir.clone(),
             _ => {
                 self.slots.insert(sha, Slot::Failed);
-                return None;
+                return Slot::Failed;
             }
         };
         self.slots.insert(sha.clone(), Slot::Loading);
@@ -77,7 +85,7 @@ impl Images {
             });
         })
         .detach();
-        None
+        Slot::Loading
     }
 }
 
