@@ -136,8 +136,12 @@ fn ahwoo_build_dirs(manifest: &str, games: &Path) -> Vec<PathBuf> {
 
 #[cfg(windows)]
 mod registry {
+    use std::os::windows::process::CommandExt;
     use std::path::PathBuf;
     use std::process::{Command, Stdio};
+
+    /// Keeps a console program from opening a window in the windowed app.
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     /// Reads `InstallLocation` with `reg export`, which writes UTF-16, so
     /// non-ASCII paths survive (piping `reg query` would use the OEM code page).
@@ -153,6 +157,7 @@ mod registry {
             .args(["/y", view])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
             .status()
             .ok()?;
         let bytes = std::fs::read(&file).ok();

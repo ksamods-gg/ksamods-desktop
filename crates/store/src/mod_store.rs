@@ -158,6 +158,8 @@ pub fn link_dir(target: &Path, link: &Path) -> io::Result<()> {
                 link.display(),
                 target.display()
             ))
+            // No console window from the windowed app.
+            .creation_flags(0x0800_0000)
             .output()?;
         if !output.status.success() || !link.is_dir() {
             let _ = fs::remove_dir(link);
