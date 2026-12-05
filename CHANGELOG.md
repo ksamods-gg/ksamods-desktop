@@ -2,6 +2,23 @@
 
 All notable changes to ksamods-desktop. Versions follow [SemVer](https://semver.org/).
 
+## [0.1.1] - 2026-12-05
+
+### Fixed
+- Windows: the app no longer flashes console windows while it looks for the game or links mods.
+- The running-task count next to Tasks in the sidebar is no longer cut off.
+
+### Added
+- Backups. Before an update or removal replaces mods, and before the loader version changes,
+  ksamods saves the instance's saves, vehicles and mod list. The newest 5 are kept
+  (`ksamods settings set backups-keep <n>` to change). Restore or delete them from the new Backups
+  tab, or with `ksamods backup list | create | restore | delete`. A restore puts saves and vehicles
+  back and reinstalls the backed-up mods; it makes a backup of the current state first.
+
+### Changed
+- The instance log is easier to read: a fixed-width font, wrapped lines, and the time, level and
+  message in columns, with errors and warnings in color.
+
 ## [0.1.0] - 2026-12-05
 
 The first release: a desktop app and a command line tool (`ksamods`) that install and manage
@@ -50,4 +67,5 @@ Kitten Space Agency mods from the community content index.
 - Linux and macOS builds are tested only in CI.
 - Uninstalling on Windows leaves the `ksamods://` link handler registered.
 
+[0.1.1]: https://github.com/ksamods-gg/ksamods-desktop/releases/tag/v0.1.1
 [0.1.0]: https://github.com/ksamods-gg/ksamods-desktop/releases/tag/v0.1.0
