@@ -3984,11 +3984,9 @@ name = "ksamods-desktop"
 version = "0.1.0"
 dependencies = [
  "gpui-kit",
- "ksamods-store",
+ "ksamods-ops",
  "rust-i18n",
- "serde_json",
  "tracing",
- "ureq",
 ]
 
 [[package]]

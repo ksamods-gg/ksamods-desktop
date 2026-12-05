@@ -146,23 +146,15 @@ pub fn describe_loader(p: &Problem) -> String {
 
 /// Prints progress and side notes from an operation.
 pub fn print_event(event: Event) {
-    let size = |bytes: u64| match bytes {
-        b if b >= 1 << 20 => format!("{:.1} MB", b as f64 / (1 << 20) as f64),
-        b => format!("{} KB", b.div_ceil(1 << 10)),
-    };
     match event {
-        Event::Downloading {
-            id,
-            version,
-            size: s,
-        } => {
+        Event::Downloading { id, version, size } => {
             println!(
                 "{}",
                 t!(
                     "plan.downloading",
                     id = id,
                     version = version,
-                    size = size(s)
+                    size = ksamods_ops::size_text(size)
                 )
             )
         }

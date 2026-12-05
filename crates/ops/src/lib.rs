@@ -95,5 +95,13 @@ pub enum Event {
     },
 }
 
+/// A size for people: "41.8 MB", "12 KB".
+pub fn size_text(bytes: u64) -> String {
+    match bytes {
+        b if b >= 1 << 20 => format!("{:.1} MB", b as f64 / (1 << 20) as f64),
+        b => format!("{} KB", b.div_ceil(1 << 10)),
+    }
+}
+
 /// Where events go. `Sync` so parallel downloads can report.
 pub type OnEvent<'a> = &'a (dyn Fn(Event) + Sync);

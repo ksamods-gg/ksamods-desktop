@@ -12,7 +12,8 @@ use rust_i18n::t;
 
 rust_i18n::i18n!("../../locales", fallback = "en");
 
-mod spike;
+mod discover;
+mod images;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -49,7 +50,7 @@ struct Shell {
     logs_dir: Option<PathBuf>,
     last_crash: Option<String>,
     page: Page,
-    discover: Entity<spike::Discover>,
+    discover: Entity<discover::Discover>,
 }
 
 impl Shell {
@@ -131,14 +132,14 @@ impl Render for Shell {
 
 /// Sets up logging; the app still runs if that fails.
 fn init_logging() -> Option<PathBuf> {
-    let logs_dir = match ksamods_store::paths::logs_dir() {
+    let logs_dir = match ksamods_ops::ksamods_store::paths::logs_dir() {
         Ok(dir) => dir,
         Err(error) => {
             eprintln!("{}", t!("error.no_app_dir", error = error));
             return None;
         }
     };
-    if let Err(error) = ksamods_store::logging::init(&logs_dir, "ksamods-desktop") {
+    if let Err(error) = ksamods_ops::ksamods_store::logging::init(&logs_dir, "ksamods-desktop") {
         eprintln!(
             "{}",
             t!("error.logging", dir = logs_dir.display(), error = error)
@@ -152,7 +153,7 @@ fn main() {
     let logs_dir = init_logging();
     let last_crash = logs_dir
         .as_deref()
-        .and_then(ksamods_store::logging::take_last_crash);
+        .and_then(ksamods_ops::ksamods_store::logging::take_last_crash);
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
         "ksamods-desktop starting"
@@ -178,7 +179,8 @@ fn main() {
                 ..TitleBar::window_options()
             };
             gpui_kit::open_window(options, cx, |window, cx| {
-                let discover = cx.new(|cx| spike::Discover::new(window, cx));
+                let images = cx.new(images::Images::new);
+                let discover = cx.new(|cx| discover::Discover::new(images, window, cx));
                 cx.new(|_| Shell {
                     logs_dir,
                     last_crash,

@@ -5,8 +5,8 @@
 use ksamods_core::model::{DependencyKind, Index};
 use ksamods_core::resolve::{self, Blocker, Choices, Note, Plan, Step, Why};
 use ksamods_index::Policy;
-use ksamods_ops::mods;
 pub use ksamods_ops::mods::Flag;
+use ksamods_ops::{mods, size_text};
 use ksamods_store::instance::ModEntry;
 use rust_i18n::t;
 use serde::Serialize;
@@ -92,13 +92,6 @@ pub fn set_flag(ids: &[String], instance: Option<&str>, flag: Flag) -> Result<()
         println!("{}", t!(key, id = id, version = version));
     }
     Ok(())
-}
-
-fn size_text(bytes: u64) -> String {
-    match bytes {
-        b if b >= 1 << 20 => format!("{:.1} MB", b as f64 / (1 << 20) as f64),
-        b => format!("{} KB", b.div_ceil(1 << 10)),
-    }
 }
 
 fn why_text(why: &Why) -> String {
