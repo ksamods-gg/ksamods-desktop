@@ -1,0 +1,44 @@
+name: Release
+
+# Push a tag `v<version>` (matching the workspace version) to build every
+# installer into a draft release. Publishing the draft is a manual step;
+# self-update only sees published releases.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            formats: nsis,wix
+          - os: ubuntu-22.04
+            formats: deb,appimage,pacman
+          - os: macos-latest
+            formats: dmg
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # Same list as ci.yml, plus libfuse2 for linuxdeploy (AppImage).
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libfontconfig-dev \
+            libx11-xcb-dev libxcb1-dev libvulkan-dev libssl-dev libfuse2
+      - run: cargo install cargo-packager --locked --version 0.11.8
+      - run: cargo packager --release -p ksamods-desktop -f ${{ matrix.formats }}
+      - uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          files: target/release/ksamods-desktop_*

@@ -15,3 +15,27 @@ tracing.workspace = true
 
 [lints]
 workspace = true
+
+# Installers: `cargo packager --release` (M6). The file names it writes,
+# `ksamods-desktop_<version>_x64-setup.exe` and `..._x86_64.AppImage`, are
+# what self-update looks for (crates/ops/src/app_update.rs).
+[package.metadata.packager]
+# Not "ksamods-desktop": a per-user NSIS install goes to
+# %LOCALAPPDATA%\<product-name>, which would be the app's own data folder.
+product-name = "ksamods"
+identifier = "gg.ksamods.desktop"
+publisher = "ksamods.gg"
+description = "Mod manager for Kitten Space Agency"
+homepage = "https://ksamods.gg"
+before-packaging-command = "cargo build --release -p ksamods-desktop -p ksamods-cli"
+binaries = [
+  { path = "ksamods-desktop", main = true },
+  { path = "ksamods", main = false },
+]
+# ponytail: the NSIS uninstaller of cargo-packager 0.11.8 never removes this
+# key (it compares at compile time with `!if`), leaving a dead handler
+# behind. Fix upstream, or ship our own `nsis.template` if it matters.
+deep-link-protocols = [{ schemes = ["ksamods"] }]
+category = "Utility"
+# NSIS installs per user by default, so self-update can run the next
+# installer without admin rights.
