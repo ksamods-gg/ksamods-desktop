@@ -21,3 +21,7 @@ pub fn logs_dir() -> io::Result<PathBuf> {
 pub fn default_library_dir() -> io::Result<PathBuf> {
     Ok(app_dir()?.join("library"))
 }
+
+pub fn index_cache_dir() -> io::Result<PathBuf> {
+    Ok(app_dir()?.join("cache").join("index"))
+}

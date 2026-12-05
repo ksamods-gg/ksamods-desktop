@@ -3944,14 +3944,22 @@ name = "ksamods-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "ksamods-core",
+ "ksamods-index",
  "ksamods-store",
  "rust-i18n",
+ "serde",
+ "serde_json",
  "tracing",
 ]
 
 [[package]]
 name = "ksamods-core"
 version = "0.1.0"
+dependencies = [
+ "semver",
+ "serde",
+]
 
 [[package]]
 name = "ksamods-desktop"
@@ -3972,6 +3980,13 @@ version = "0.1.0"
 [[package]]
 name = "ksamods-index"
 version = "0.1.0"
+dependencies = [
+ "ksamods-core",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "ureq",
+]
 
 [[package]]
 name = "ksamods-store"

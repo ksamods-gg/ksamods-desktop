@@ -105,14 +105,14 @@ Store linking follows Borea's behaviour (see `Borea.Storage/Files/DirectoryLinke
 ## Milestones
  
 ### M0 — Skeleton
-- [ ] `git init`, `LICENSE` (PolyForm Noncommercial 1.0.0 with a `Required Notice: Copyright <owner>` line)
-- [ ] Workspace with `rust-version = "1.89"` (needed for `File::try_lock`), CI (fmt, clippy `-D warnings`, test on Windows + Linux). The repo is local only for now; CI waits until it's pushed
-- [ ] Vendor the RFCs: `git subtree add --prefix docs/content-manager-design https://github.com/KSAModding/content-manager-design main --squash` (the RFCs end up in `docs/content-manager-design/rfcs/`). Update with `git subtree pull`, same arguments
-- [ ] `tracing` + `tracing-appender`: one log file per day in `<config>/logs/`, keep 7 days. A panic hook writes the panic and backtrace to the log, then shows the crash and the log location, with an "Open log folder" button
-- [ ] `crates/app` with `gpui-kit` pinned; window opens and closes cleanly on Windows and Linux
-- [ ] `rust-i18n` with `locales/en.yml`: every user-facing string in the CLI and app goes through `t!("key")` from the start. Error types in the library crates carry data, and the binaries turn them into text
-- [ ] Spike: a virtualized list of 500 fake mods with images, scrolling smoothly, plus a text input that filters it
-- [ ] Spike: a blocking `ureq` fetch of index.json in `background_spawn` that updates an entity, and the window stays responsive
+- [x] `git init`, `LICENSE` (PolyForm Noncommercial 1.0.0 with a `Required Notice: Copyright <owner>` line)
+- [ ] Workspace with `rust-version = "1.89"` (needed for `File::try_lock`), CI (fmt, clippy `-D warnings`, test on Windows + Linux). The repo is local only for now; CI waits until it's pushed. **Status:** the workspace and the CI file are done; CI hasn't run yet
+- [x] Vendor the RFCs: `git subtree add --prefix docs/content-manager-design https://github.com/KSAModding/content-manager-design main --squash` (the RFCs end up in `docs/content-manager-design/rfcs/`). Update with `git subtree pull`, same arguments
+- [x] `tracing` + `tracing-appender`: one log file per day in `<config>/logs/`, keep 7 days. A panic hook writes the panic and backtrace to the log, then shows the crash and the log location, with an "Open log folder" button
+- [ ] `crates/app` with `gpui-kit` pinned; window opens and closes cleanly on Windows and Linux. **Status:** done on Windows; Linux untested
+- [x] `rust-i18n` with `locales/en.yml`: every user-facing string in the CLI and app goes through `t!("key")` from the start. Error types in the library crates carry data, and the binaries turn them into text
+- [x] Spike: a virtualized list of 500 fake mods with images, scrolling smoothly, plus a text input that filters it
+- [x] Spike: a blocking `ureq` fetch of index.json in `background_spawn` that updates an entity, and the window stays responsive
 
 M0 spike findings (2026-12-05, Windows 11, gpui-kit 0.12.0):
 - index.json: 62 listings plus 1 delisted entry (it has only `id` and `index_status`, no `authored`), 2 packs, top-level `game_versions`, `tags`, `hosts`. Fetch and parse take 360–700 ms. GitHub Pages sends `ETag` and `Last-Modified`.
@@ -129,6 +129,13 @@ M0 spike findings (2026-12-05, Windows 11, gpui-kit 0.12.0):
 - [ ] Fetch and cache index.json; refresh with ETag / If-Modified-Since; reject an unknown `snapshot_version`. Refresh on start, on demand (`ksamods refresh` / a Refresh button), and before any install or update plan if the cache is older than 15 minutes; `--offline` skips the check. Don't refresh on a timer
 - [ ] `ksamods search <query>`, `ksamods show <mod-id>`, `--json` on every read command
 - [ ] Release channels from `release_status`: stable / testing / dev
+
+M1 status (2026-12-05), not yet ticked; waiting for the owner:
+- Types live in `core::model`; parsing, the HTTP client and the cache live in `index`. Each listing and pack is parsed on its own, so one this client can't read goes to `Index::unreadable` instead of failing the whole index. All 63 entries in the live index parse.
+- Unknown values for `type`, `release_status`, dependency `kind` and index state become `Unknown` instead of an error (RFC 0031).
+- The cache is in `<app dir>/cache/index/` (`index.json` + `index.meta.json`) and is written atomically. A new download is parsed before it replaces the cache. Refresh is a conditional GET (`If-None-Match` / `If-Modified-Since`); a test with a local HTTP server checks the 304 path.
+- CLI read commands (`search`, `show`) refresh when the cache is older than 15 minutes, which costs one 304 when nothing changed. If the refresh fails, they fall back to the cached copy and warn. `--offline` skips the network; `refresh` always checks.
+- Channels: `--channel stable|testing|dev` on `search`; `show` lists the latest release on all three. Yanked releases and versions that aren't SemVer are never "latest". The channel isn't a saved setting yet; that waits for `settings.toml` (M2).
  
 ### M2 — Game and instances
 - [ ] Detect the game install the way Borea does (`Borea.Storage/Game/*InstallCandidateSource.cs`): on Windows, the registry uninstall keys of the game's installer and of the Ahwoo client (HKCU and HKLM, 64- and 32-bit views); on Linux, the Ahwoo manifest under `~/.config/Ahwoo/Manifests/`; also the game folder a found loader is configured with. Fall back to `settings set game <dir>`
