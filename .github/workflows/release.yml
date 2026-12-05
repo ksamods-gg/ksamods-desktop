@@ -38,6 +38,9 @@ jobs:
             libx11-xcb-dev libxcb1-dev libvulkan-dev libssl-dev libfuse2
       - run: cargo install cargo-packager --locked --version 0.11.8
       - run: cargo packager --release -p ksamods-desktop -f ${{ matrix.formats }}
+        env:
+          # Unset means a build that sends no stats (PLAN.md M5).
+          KSAMODS_UMAMI_ID: ${{ secrets.KSAMODS_UMAMI_ID }}
       - uses: softprops/action-gh-release@v2
         with:
           draft: true
