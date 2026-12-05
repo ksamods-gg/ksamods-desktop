@@ -37,5 +37,7 @@ binaries = [
 # behind. Fix upstream, or ship our own `nsis.template` if it matters.
 deep-link-protocols = [{ schemes = ["ksamods"] }]
 category = "Utility"
+# The ksamods.gg mark (the website's favicon.svg); AppImage needs a square one.
+icons = ["icons/*.png"]
 # NSIS installs per user by default, so self-update can run the next
 # installer without admin rights.
