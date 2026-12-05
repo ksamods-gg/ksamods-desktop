@@ -152,6 +152,24 @@ pub enum Note {
         version: String,
         reason: Option<String>,
     },
+    /// Update: asked for, and already the newest that fits.
+    UpToDate {
+        id: String,
+        version: String,
+    },
+    /// Update: a newer release exists, but the mod is pinned.
+    PinnedKept {
+        id: String,
+        version: String,
+        newest: String,
+    },
+    /// Update: a newer release exists, but `by` needs an older one.
+    HeldBack {
+        id: String,
+        newest: String,
+        by: String,
+        range: Range,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -792,6 +810,122 @@ pub fn remove(ctx: &Context, ids: &[String]) -> Plan {
     plan
 }
 
+/// Plans updating `ids`, or every installed mod when empty, to the newest
+/// release that fits the channel, the game and the bounds other installed
+/// mods set. Pinned mods stay; the install plan brings new dependencies.
+///
+/// ponytail: bounds come from the other mods' current releases, so a mod
+/// whose dependent is updated in the same plan may be held back once; the
+/// next update picks it up. Solve both together if that shows up in practice.
+pub fn update(ctx: &Context, ids: &[String]) -> Plan {
+    let chosen = ctx.chosen_now();
+    let named = !ids.is_empty();
+    let mut blockers = Vec::new();
+    let mut notes = Vec::new();
+    let mut wants = Vec::new();
+    let targets: Vec<&Chosen> = if named {
+        ids.iter()
+            .filter_map(|id| {
+                let c = chosen.get(&key(id));
+                if c.is_none() {
+                    blockers.push(Blocker::NotInstalled { id: id.clone() });
+                }
+                c
+            })
+            .collect()
+    } else {
+        chosen.values().collect()
+    };
+    let newer = |a: &str, b: &str| match (Version::parse(a), Version::parse(b)) {
+        (Ok(a), Ok(b)) => a > b,
+        _ => false,
+    };
+    for c in targets {
+        let Some(listing) = ctx.listing(&c.id) else {
+            if named {
+                blockers.push(Blocker::NotFound { id: c.id.clone() });
+            }
+            continue;
+        };
+        let Ok(newest) = ctx.pick(listing, &Range::default()) else {
+            continue;
+        };
+        if !newer(&newest.version, &c.version) {
+            if named {
+                notes.push(Note::UpToDate {
+                    id: c.id.clone(),
+                    version: c.version.clone(),
+                });
+            }
+            continue;
+        }
+        if c.pinned {
+            notes.push(Note::PinnedKept {
+                id: c.id.clone(),
+                version: c.version.clone(),
+                newest: newest.version.clone(),
+            });
+            continue;
+        }
+        let bounds = bounds_on(&c.id, &chosen);
+        // All bounds at once: the highest min and the lowest max.
+        let parsed = |v: &&String| Version::parse(v).ok();
+        let narrowed = Range {
+            min: bounds
+                .iter()
+                .filter_map(|(_, r)| r.min.as_ref())
+                .filter(|v| parsed(v).is_some())
+                .max_by_key(parsed)
+                .cloned(),
+            max: bounds
+                .iter()
+                .filter_map(|(_, r)| r.max.as_ref())
+                .filter(|v| parsed(v).is_some())
+                .min_by_key(parsed)
+                .cloned(),
+        };
+        let best = ctx.pick(listing, &narrowed).ok();
+        if let Some((by, range)) = bounds.iter().find(|(_, r)| !r.contains(&newest.version)) {
+            notes.push(Note::HeldBack {
+                id: c.id.clone(),
+                newest: newest.version.clone(),
+                by: by.clone(),
+                range: range.clone(),
+            });
+        }
+        if let Some(best) = best.filter(|b| newer(&b.version, &c.version)) {
+            wants.push(Want {
+                id: c.id.clone(),
+                version: Some(best.version.clone()),
+            });
+        }
+    }
+    let mut plan = install(ctx, &wants, &Choices::default());
+    plan.blockers.splice(0..0, blockers);
+    plan.notes.splice(0..0, notes);
+    plan
+}
+
+/// The required and recommended bounds the other chosen mods set on `id`.
+fn bounds_on(id: &str, chosen: &BTreeMap<String, Chosen>) -> Vec<(String, Range)> {
+    chosen
+        .values()
+        .filter(|o| key(&o.id) != key(id))
+        .flat_map(|o| {
+            o.release
+                .map_or(&[][..], |r| &r.dependencies[..])
+                .iter()
+                .filter(|d| {
+                    matches!(
+                        d.kind,
+                        DependencyKind::Required | DependencyKind::Recommends
+                    ) && d.id.as_deref().is_some_and(|d| key(d) == key(id))
+                })
+                .map(|d| (o.id.clone(), Range::of(&d.min, &d.max)))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1017,6 +1151,77 @@ mod tests {
         );
         let plan = install(&ctx(&idx, &inst), &want("A"), &allow);
         assert!(matches!(&plan.blockers[..], [Blocker::NeededBy { by, .. }] if by == "C"));
+    }
+
+    fn installed(mods: &[(&str, &str, bool)]) -> BTreeMap<String, Installed> {
+        mods.iter()
+            .map(|(id, version, pinned)| {
+                let i = Installed {
+                    version: version.to_string(),
+                    pinned: *pinned,
+                };
+                (id.to_string(), i)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn update_all_skips_pinned_and_respects_bounds() {
+        let mut b = dep("B", DependencyKind::Required);
+        b.max = Some("1.9.0".into());
+        let idx = index(vec![
+            listing("A", vec![rel("1.0.0", vec![b])]),
+            listing(
+                "B",
+                vec![
+                    rel("1.0.0", vec![]),
+                    rel("1.5.0", vec![]),
+                    rel("2.0.0", vec![]),
+                ],
+            ),
+            listing("C", vec![rel("1.0.0", vec![]), rel("1.1.0", vec![])]),
+            listing("D", vec![rel("1.0.0", vec![]), rel("3.0.0", vec![])]),
+        ]);
+        let inst = installed(&[
+            ("A", "1.0.0", false),
+            ("B", "1.0.0", false),
+            ("C", "1.0.0", false),
+            ("D", "1.0.0", true),
+        ]);
+        let plan = update(&ctx(&idx, &inst), &[]);
+        assert!(plan.can_run(), "{:?}", plan.blockers);
+        let mut got = installs(&plan);
+        got.sort();
+        assert_eq!(
+            got,
+            [("B".into(), "1.5.0".into()), ("C".into(), "1.1.0".into())]
+        );
+        assert!(plan.notes.contains(&Note::PinnedKept {
+            id: "D".into(),
+            version: "1.0.0".into(),
+            newest: "3.0.0".into()
+        }));
+        assert!(
+            plan.notes
+                .iter()
+                .any(|n| matches!(n, Note::HeldBack { id, by, .. } if id == "B" && by == "A"))
+        );
+    }
+
+    #[test]
+    fn update_named_says_what_it_cant_do() {
+        let idx = index(vec![listing("A", vec![rel("1.0.0", vec![])])]);
+        let inst = installed(&[("A", "1.0.0", false)]);
+        let plan = update(&ctx(&idx, &inst), &["a".into(), "Z".into()]);
+        assert!(plan.steps.is_empty());
+        assert_eq!(
+            plan.notes,
+            [Note::UpToDate {
+                id: "A".into(),
+                version: "1.0.0".into()
+            }]
+        );
+        assert_eq!(plan.blockers, [Blocker::NotInstalled { id: "Z".into() }]);
     }
 
     #[test]

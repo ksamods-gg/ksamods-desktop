@@ -1,5 +1,6 @@
 //! Instances: pick one, see and change its mods, play it, read its logs.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -10,16 +11,22 @@ use gpui_kit::component::description_list::DescriptionList;
 use gpui_kit::component::empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::list::ListItem;
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tag::Tag;
-use gpui_kit::component::{ActiveTheme, Disableable, Selectable, Sizable, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme, Disableable, Selectable, Sizable, WindowExt, h_flex, v_flex,
+};
 use gpui_kit::*;
 use ksamods_ops::instances::{self, Listed};
+use ksamods_ops::ksamods_core::model::Index;
+use ksamods_ops::ksamods_core::resolve::{Note, Plan, Step};
 use ksamods_ops::ksamods_game::logs;
 use ksamods_ops::ksamods_store::instance::Instance;
 use ksamods_ops::mods::Flag;
+use ksamods_ops::{size_text, text};
 use rust_i18n::t;
 
 use crate::actions;
@@ -66,8 +73,70 @@ fn read_logs(dir: &Path) -> Logs {
     }
 }
 
+/// Newer releases for the selected instance's mods, keyed by lowercase id.
+struct Updates {
+    instance: String,
+    /// The version an update installs.
+    newer: HashMap<String, String>,
+    /// Pinned mods with a newer release, and that release.
+    pinned: HashMap<String, String>,
+}
+
+impl Updates {
+    fn of(instance: String, plan: &Plan) -> Updates {
+        let newer = plan
+            .steps
+            .iter()
+            .filter_map(|s| match s {
+                Step::Install {
+                    id,
+                    version,
+                    replaces: Some(_),
+                    ..
+                } => Some((id.to_lowercase(), version.clone())),
+                _ => None,
+            })
+            .collect();
+        let pinned = plan
+            .notes
+            .iter()
+            .filter_map(|n| match n {
+                Note::PinnedKept { id, newest, .. } => Some((id.to_lowercase(), newest.clone())),
+                _ => None,
+            })
+            .collect();
+        Updates {
+            instance,
+            newer,
+            pinned,
+        }
+    }
+}
+
+/// A plan as lines for the preview: (text, is a note), and the download size.
+fn plan_lines(plan: &Plan, index: &Index) -> (Vec<(String, bool)>, u64) {
+    let mut download = 0;
+    let mut lines: Vec<(String, bool)> = plan
+        .steps
+        .iter()
+        .map(|step| {
+            if let Step::Install { id, version, .. } = step
+                && let Some(r) = index
+                    .listing(id)
+                    .and_then(|l| l.releases.iter().find(|r| r.version == *version))
+            {
+                download += r.download.size;
+            }
+            (text::step(step), false)
+        })
+        .collect();
+    lines.extend(plan.notes.iter().map(|n| (text::note(n), true)));
+    (lines, download)
+}
+
 pub struct Instances {
     tasks: Entity<Tasks>,
+    updates: Option<Updates>,
     listed: Option<Listed>,
     error: Option<String>,
     selected: Option<String>,
@@ -94,6 +163,7 @@ impl Instances {
         ];
         let mut this = Self {
             tasks,
+            updates: None,
             listed: None,
             error: None,
             selected: None,
@@ -134,7 +204,92 @@ impl Instances {
                 if this.tab == Tab_::Log {
                     this.load_logs(cx);
                 }
+                this.check_updates(cx);
                 cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Looks for newer releases of the selected instance's mods.
+    fn check_updates(&mut self, cx: &mut Context<Self>) {
+        let Some(instance) = self.selected.clone() else {
+            return;
+        };
+        let task = cx.background_spawn({
+            let instance = instance.clone();
+            async move { actions::plan_update(&instance, &[]) }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok((plan, _)) => this.updates = Some(Updates::of(instance, &plan)),
+                    // Not worth a toast: the list just shows no updates.
+                    Err(error) => tracing::warn!(%error, "couldn't check for updates"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Plans updating `ids` (all when empty) and shows the plan; the update
+    /// runs only when the user confirms.
+    fn preview_update(&mut self, ids: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(instance) = self.selected.clone() else {
+            return;
+        };
+        let task = cx.background_spawn({
+            let (instance, ids) = (instance.clone(), ids.clone());
+            async move { actions::plan_update(&instance, &ids) }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let (plan, index) = match result {
+                    Ok(found) => found,
+                    Err(e) => return window.push_notification(Notification::error(e), cx),
+                };
+                if !plan.can_run() {
+                    let blockers: Vec<String> = plan.blockers.iter().map(text::blocker).collect();
+                    return window.push_notification(Notification::error(blockers.join("\n")), cx);
+                }
+                if plan.steps.is_empty() {
+                    let done = t!("plan.nothing_to_update").to_string();
+                    return window.push_notification(Notification::success(done), cx);
+                }
+                let (lines, download) = plan_lines(&plan, &index);
+                let tasks = this.tasks.clone();
+                window.open_alert_dialog(cx, move |alert, _, cx| {
+                    let (muted, fg) = (cx.theme().muted_foreground, cx.theme().foreground);
+                    let body = v_flex()
+                        .id("update-plan")
+                        .max_h(px(320.))
+                        .gap_1()
+                        .children(lines.iter().map(|(line, note)| {
+                            div()
+                                .text_sm()
+                                .text_color(if *note { muted } else { fg })
+                                .child(line.clone())
+                        }))
+                        .children((download > 0).then(|| {
+                            div().pt_2().text_sm().text_color(muted).child(
+                                t!("plan.download_size", size = size_text(download)).to_string(),
+                            )
+                        }))
+                        .overflow_y_scrollbar();
+                    let (tasks, instance, ids) = (tasks.clone(), instance.clone(), ids.clone());
+                    alert
+                        .title(t!("instances.update_title", name = instance).to_string())
+                        .description(body)
+                        .show_cancel(true)
+                        .ok_text(t!("instances.update_ok").to_string())
+                        .on_ok(move |_, _, cx| {
+                            actions::update(&tasks, instance.clone(), ids.clone(), cx);
+                            true
+                        })
+                });
             });
         })
         .detach();
@@ -170,6 +325,7 @@ impl Instances {
         if self.tab == Tab_::Log {
             self.load_logs(cx);
         }
+        self.check_updates(cx);
         cx.notify();
     }
 
@@ -394,8 +550,34 @@ impl Instances {
                 .into_any_element();
         }
         let theme = cx.theme().clone();
+        let empty = (HashMap::new(), HashMap::new());
+        let (newer, pinned_newer) = match &self.updates {
+            Some(u) if u.instance == inst.name => (&u.newer, &u.pinned),
+            _ => (&empty.0, &empty.1),
+        };
+        let update_all = (!newer.is_empty()).then(|| {
+            h_flex().pb_2().child(
+                Button::new("update-all")
+                    .icon(IconName::ArrowUp)
+                    .label(t!("instances.update_all", count = newer.len()).to_string())
+                    .outline()
+                    .small()
+                    .disabled(changing)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.preview_update(Vec::new(), window, cx)
+                    })),
+            )
+        });
         let rows = inst.file.mods.iter().enumerate().map(|(i, (id, m))| {
             let instance = inst.name.clone();
+            let newer = newer.get(&id.to_lowercase()).cloned();
+            let pinned_newer = pinned_newer.get(&id.to_lowercase()).cloned();
+            let update = {
+                let id = id.clone();
+                cx.listener(move |this, _, window, cx| {
+                    this.preview_update(vec![id.clone()], window, cx)
+                })
+            };
             let toggle = {
                 let (instance, id) = (instance.clone(), id.clone());
                 cx.listener(move |this, on: &bool, _, cx| {
@@ -442,8 +624,27 @@ impl Instances {
                             Tag::warning()
                                 .small()
                                 .child(t!("instances.own_copy").to_string())
+                        }))
+                        .children(newer.clone().map(|v| {
+                            Tag::info()
+                                .small()
+                                .child(t!("instances.update_to", version = v).to_string())
+                        }))
+                        .children(pinned_newer.map(|v| {
+                            Tag::secondary()
+                                .small()
+                                .child(t!("instances.pinned_newer", version = v).to_string())
                         })),
                 )
+                .children(newer.map(|_| {
+                    Button::new(("update", i))
+                        .icon(IconName::ArrowUp)
+                        .ghost()
+                        .small()
+                        .disabled(changing)
+                        .tooltip(t!("instances.update").to_string())
+                        .on_click(update)
+                }))
                 .child(
                     Switch::new(("enabled", i))
                         .checked(m.enabled)
@@ -478,6 +679,7 @@ impl Instances {
         v_flex()
             .id("mods")
             .size_full()
+            .children(update_all)
             .children(rows)
             .overflow_y_scrollbar()
             .into_any_element()

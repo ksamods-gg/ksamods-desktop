@@ -246,6 +246,29 @@ pub fn note(note: &Note) -> String {
             version = version,
             reason = reason.as_deref().unwrap_or("-")
         ),
+        Note::UpToDate { id, version } => t!("plan.note_up_to_date", id = id, version = version),
+        Note::PinnedKept {
+            id,
+            version,
+            newest,
+        } => t!(
+            "plan.note_pinned_kept",
+            id = id,
+            version = version,
+            newest = newest
+        ),
+        Note::HeldBack {
+            id,
+            newest,
+            by,
+            range: r,
+        } => t!(
+            "plan.note_held_back",
+            id = id,
+            newest = newest,
+            by = by,
+            range = range(r)
+        ),
     }
     .to_string()
 }

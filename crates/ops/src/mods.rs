@@ -83,6 +83,12 @@ impl Target {
         resolve::install(&ctx, wants, choices)
     }
 
+    /// Every installed mod when `ids` is empty.
+    pub fn plan_update(&self, index: &Index, ids: &[String]) -> Plan {
+        let installed = self.installed();
+        resolve::update(&self.context(index, &installed), ids)
+    }
+
     pub fn plan_remove(&self, index: &Index, ids: &[String]) -> Plan {
         let installed = self.installed();
         resolve::remove(&self.context(index, &installed), ids)

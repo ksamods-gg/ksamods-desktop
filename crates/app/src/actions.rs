@@ -103,6 +103,38 @@ pub fn remove(tasks: &Entity<Tasks>, instance: String, id: String, cx: &mut App)
     });
 }
 
+/// Updates `ids`, or every mod when empty. The plan is made again here, so
+/// it reflects the instance as it is when the task starts.
+pub fn update(tasks: &Entity<Tasks>, instance: String, ids: Vec<String>, cx: &mut App) {
+    let title = match ids.as_slice() {
+        [id] => t!("tasks.update", id = id, name = instance).to_string(),
+        _ => t!("tasks.update_all", name = instance).to_string(),
+    };
+    let key = mods_key(&instance);
+    tasks.update(cx, |tasks, cx| {
+        tasks.run(
+            title,
+            key,
+            true,
+            move |say| {
+                let on = events(say);
+                let mut target = mods::target(Some(&instance), true, &on).map_err(err)?;
+                let index = index(&on)?;
+                let plan = target.plan_update(&index, &ids);
+                change(&mut target, &index, &plan, say, &on)
+            },
+            cx,
+        )
+    });
+}
+
+/// The update plan for an instance, without changing anything.
+pub fn plan_update(instance: &str, ids: &[String]) -> Result<(Plan, Index), String> {
+    let target = mods::target(Some(instance), false, &|_| {}).map_err(err)?;
+    let index = index(&|_| {})?;
+    Ok((target.plan_update(&index, ids), index))
+}
+
 pub fn set_flag(tasks: &Entity<Tasks>, instance: String, id: String, flag: Flag, cx: &mut App) {
     let (title_key, done_key) = match flag {
         Flag::Enable => ("tasks.enable", "mods.enabled"),

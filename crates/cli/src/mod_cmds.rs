@@ -1,4 +1,4 @@
-//! `install`, `remove`, `enable`, `disable`, `pin`, `unpin` and `mods`.
+//! `install`, `update`, `remove`, `enable`, `disable`, `pin`, `unpin` and `mods`.
 //! Every change is planned first (core::resolve), shown, then run; the work
 //! itself is in `ksamods_ops::mods`.
 
@@ -76,6 +76,24 @@ pub fn remove(
     let target = mods::target(instance, !dry_run, &print_event).map_err(ops_failed)?;
     let loaded = ksamods_ops::env::load_index(policy(offline), &print_event).map_err(ops_failed)?;
     let plan = target.plan_remove(&loaded.index, ids);
+    show_and_run(target, &loaded.index, &plan, dry_run)
+}
+
+/// Updates `ids`, or every mod when empty.
+pub fn update(
+    ids: &[String],
+    instance: Option<&str>,
+    dry_run: bool,
+    offline: bool,
+) -> Result<(), Reported> {
+    let target = mods::target(instance, !dry_run, &print_event).map_err(ops_failed)?;
+    let loaded = ksamods_ops::env::load_index(policy(offline), &print_event).map_err(ops_failed)?;
+    let plan = target.plan_update(&loaded.index, ids);
+    if ids.is_empty() && plan.steps.is_empty() && plan.can_run() {
+        show_plan(&target.instance.name, &plan, &loaded.index);
+        println!("{}", t!("plan.nothing_to_update"));
+        return Ok(());
+    }
     show_and_run(target, &loaded.index, &plan, dry_run)
 }
 
