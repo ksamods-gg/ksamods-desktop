@@ -22,7 +22,8 @@ command line tool, `ksamods`, that does everything the app does.
 - **Updates.** Update one mod or all of them, read what's new first, and pin the ones you want to
   keep where they are.
 - **Vehicles and saves.** Install shared ones from [ksamods.gg](https://ksamods.gg) with the mods
-  they need, rename your own safely, and share them after signing in to ksamods.gg.
+  they need, rename your own safely, and share them after signing in to ksamods.gg. Preview any
+  vehicle in 3D first, drawn from your own game's files (none ship with the app).
 - **Backups.** Saves, vehicles and the mod list are backed up before an update or removal replaces
   anything. Restore one with a click.
 - **Play.** The right mod loader is fetched and set up for the instance. If a launch fails, the app

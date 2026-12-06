@@ -282,6 +282,12 @@ enum UserDataAction {
     },
     #[command(about = t!("cli.user_data_share").to_string())]
     Share(ShareArgs),
+    #[command(about = t!("cli.vehicle_model").to_string(), hide = true)]
+    Model {
+        name: String,
+        #[command(flatten)]
+        target: Target,
+    },
 }
 
 #[derive(clap::Args)]

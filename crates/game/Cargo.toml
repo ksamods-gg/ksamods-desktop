@@ -8,7 +8,11 @@ publish = false
 
 [dependencies]
 directories.workspace = true
+gltf.workspace = true
 ksamods-core.workspace = true
+ktx2.workspace = true
+roxmltree.workspace = true
+ruzstd.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

@@ -237,6 +237,7 @@ The owner's 16 mockups set the look and add features. New operations still go in
 - [ ] A language setting (app and CLI) that loads extra locale files next to `en.yml`, falling back to English for missing keys. No translations ship yet; they come from the community
 
 ### M13 — 3D vehicle preview (owner, 2026-12-06)
+- New crates, approved by the owner: `roxmltree` (part definitions), `gltf` (models), `ktx2` and `ruzstd` (the game's textures are BC1/4/5/7 in KTX2 with Zstandard, which wgpu uploads as is), `wgpu` 30 (the version GPUI already uses)
 - [ ] Render a vehicle with `wgpu` and `gltf` (owner OK'd both) from the game's and the mods' part models (`.glb`, KTX2 textures), drag to rotate. Shown for an instance's vehicles and for shared vehicles in Discover (parts the instance lacks drawn as boxes). Models are read at runtime from the player's own game install and mods; no game data ever ships with the app or goes into the repo (owner, 2026-12-06)
 
 ### Later / maybe

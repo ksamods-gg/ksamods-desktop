@@ -1403,6 +1403,27 @@ impl Discover {
                         this.install_shared(kind, id.clone(), name.clone(), window, cx)
                     })
                 };
+                let preview = (kind == Kind::Vehicle).then(|| {
+                    let (id, release, title) = (
+                        listing.id.clone(),
+                        release.clone(),
+                        t!("preview.title", name = a.name).to_string(),
+                    );
+                    let instance = data.active.clone();
+                    move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                        let (id, release, instance) =
+                            (id.clone(), release.clone(), instance.clone());
+                        crate::vehicle_view::open(
+                            title.clone(),
+                            move || {
+                                ksamods_ops::preview::listed(instance.as_deref(), &id, &release)
+                                    .map_err(|e| ksamods_ops::text::error(&e))
+                            },
+                            window,
+                            cx,
+                        )
+                    }
+                });
                 let icon = icon(&self.images, listing, px(48.), cx);
                 Some(
                     h_flex()
@@ -1440,6 +1461,16 @@ impl Discover {
                                     )
                                 }),
                         )
+                        .when_some(preview, |row, preview| {
+                            row.child(
+                                Button::new(("preview-shared", i))
+                                    .label(t!("preview.button").to_string())
+                                    .outline()
+                                    .small()
+                                    .disabled(data.active.is_none())
+                                    .on_click(preview),
+                            )
+                        })
                         .child(
                             Button::new(("install-shared", i))
                                 .icon(IconName::Plus)

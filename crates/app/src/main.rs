@@ -35,6 +35,7 @@ mod share_dialog;
 mod tasks;
 mod telemetry;
 mod ui;
+mod vehicle_view;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {

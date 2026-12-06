@@ -2244,6 +2244,7 @@ impl Instances {
                     let dir = e.dir.clone();
                     let share_name = name.clone();
                     let share_instance = instance.to_string();
+                    let (view_name, view_instance) = (name.clone(), instance.to_string());
                     h_flex()
                         .gap_3()
                         .px_4()
@@ -2262,6 +2263,29 @@ impl Instances {
                                         .child(detail),
                                 ),
                         )
+                        .when(kind == Kind::Vehicle, |row| {
+                            row.child(
+                                Button::new((id.0, i + 30_000))
+                                    .label(t!("preview.button").to_string())
+                                    .outline()
+                                    .on_click(move |_, window, cx| {
+                                        let (name, instance) =
+                                            (view_name.clone(), view_instance.clone());
+                                        crate::vehicle_view::open(
+                                            t!("preview.title", name = name).to_string(),
+                                            move || {
+                                                ksamods_ops::preview::vehicle(
+                                                    Some(&instance),
+                                                    &name,
+                                                )
+                                                .map_err(|e| ksamods_ops::text::error(&e))
+                                            },
+                                            window,
+                                            cx,
+                                        )
+                                    }),
+                            )
+                        })
                         .child(
                             Button::new(id)
                                 .label(t!("instances.rename").to_string())

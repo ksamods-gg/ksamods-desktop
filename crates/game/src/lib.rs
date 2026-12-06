@@ -4,6 +4,7 @@
 mod detect;
 pub mod loader;
 pub mod logs;
+pub mod model;
 mod version;
 
 use std::path::{Path, PathBuf};

@@ -27,6 +27,7 @@ pub fn run(kind: Kind, action: UserDataAction, offline: bool) -> Result<(), Repo
             offline,
         ),
         UserDataAction::Share(args) => crate::share_cmds::share(kind, args),
+        UserDataAction::Model { name, target } => model(&name, target.instance.as_deref()),
         UserDataAction::List { target, json } => list(kind, target.instance.as_deref(), json),
         UserDataAction::Rename { from, to, target } => {
             let e = user_data::rename(target.instance.as_deref(), kind, &from, &to)
@@ -159,6 +160,36 @@ pub fn screenshots(instance: Option<&str>, json: bool) -> Result<(), Reported> {
             _ => "-".into(),
         };
         println!("{taken:19}  {size:>9}  {}", s.path.display());
+    }
+    Ok(())
+}
+
+/// `vehicles model <name>`: what the 3D preview would draw (M13), for
+/// checking it against the game; hidden from the help.
+fn model(name: &str, instance: Option<&str>) -> Result<(), Reported> {
+    let m = ksamods_ops::preview::vehicle(instance, name).map_err(ops_failed)?;
+    let triangles: usize = m
+        .draws
+        .iter()
+        .map(|d| m.meshes[d.mesh].indices.len() / 3)
+        .sum();
+    println!(
+        "{} draws, {} meshes, {} textures, {} triangles",
+        m.draws.len(),
+        m.meshes.len(),
+        m.textures.len(),
+        triangles
+    );
+    let mut formats: Vec<String> = m
+        .textures
+        .iter()
+        .map(|t| format!("{}:{}x{}", t.vk_format, t.width, t.height))
+        .collect();
+    formats.sort();
+    formats.dedup();
+    println!("texture formats: {}", formats.join(" "));
+    for (id, _) in &m.missing {
+        println!("missing part: {id}");
     }
     Ok(())
 }

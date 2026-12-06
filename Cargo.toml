@@ -30,6 +30,13 @@ toml = "1"
 thiserror = "2"
 ureq = "3.6"
 # Unpacking only: deflate (+ deflate64, which Windows Explorer writes for big files).
+# M13 vehicle preview (owner OK'd 2026-12-06): part definitions, models and
+# textures read from the player's own game install; wgpu matches GPUI's.
+roxmltree = "0.21"
+gltf = { version = "1.4", default-features = false, features = ["names", "utils"] }
+ktx2 = "0.5"
+ruzstd = "0.9"
+wgpu = "30"
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs", "deflate64"] }
 
 [workspace.lints.rust]
