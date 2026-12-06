@@ -11,10 +11,21 @@ use zip::write::SimpleFileOptions;
 
 use crate::Error;
 use crate::instance::{self, InstanceFile};
-use crate::manifest;
+use crate::{manifest, user_data};
 
 /// The folders a backup holds whole.
 const FOLDERS: [&str; 2] = ["saves", "vehicles"];
+/// The instance's folder for one of [`FOLDERS`] in the case it has on disk
+/// (the game writes `Vehicles`); backups always name it in lower case.
+fn on_disk(instance_dir: &Path, folder: &str) -> PathBuf {
+    let kind = if folder == "saves" {
+        user_data::Kind::Save
+    } else {
+        user_data::Kind::Vehicle
+    };
+    user_data::dir(instance_dir, kind)
+}
+
 /// How many days backups are kept when settings don't say.
 pub const MAX_DAYS: u32 = 30;
 
@@ -123,7 +134,7 @@ fn write_zip(path: &Path, instance_dir: &Path) -> io::Result<()> {
         Ok(())
     }
     for folder in FOLDERS {
-        let dir = instance_dir.join(folder);
+        let dir = on_disk(instance_dir, folder);
         if dir.is_dir() {
             add(&mut zip, &dir, folder, options)?;
         }
@@ -251,7 +262,7 @@ pub fn restore(backup: &Path, instance_dir: &Path) -> Result<InstanceFile, Error
         }
     };
     for folder in FOLDERS {
-        let (from, to) = (staging.join(folder), instance_dir.join(folder));
+        let (from, to) = (staging.join(folder), on_disk(instance_dir, folder));
         let aside = instance_dir.join(format!(".old-{folder}"));
         let _ = fs::remove_dir_all(&aside);
         if to.exists() {

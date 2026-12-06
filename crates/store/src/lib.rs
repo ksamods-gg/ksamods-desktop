@@ -12,5 +12,6 @@ pub mod mod_list;
 pub mod mod_store;
 pub mod paths;
 pub mod settings;
+pub mod user_data;
 
 pub use error::Error;

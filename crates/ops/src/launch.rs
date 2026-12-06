@@ -18,6 +18,15 @@ use crate::{Error, Event, OnEvent, env};
 /// Shorter sessions don't count as playtime (PLAN.md M4).
 pub const MIN_SESSION: u64 = 60;
 
+/// Whether the game seems to be running from `inst`: a session was started
+/// and its game log was written in the last minute.
+pub(crate) fn running(inst: &Instance) -> bool {
+    let root = std::path::absolute(&inst.dir).unwrap_or_else(|_| inst.dir.clone());
+    inst.file.session.is_some()
+        && logs::last_activity(&root, SystemTime::now() - Duration::from_secs(MIN_SESSION))
+            .is_some()
+}
+
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -90,16 +99,13 @@ pub fn start(
 
     let lock = library.lock()?;
     let mut inst = env::instance(&settings, &library, name)?;
-    let root = std::path::absolute(&inst.dir).unwrap_or_else(|_| inst.dir.clone());
     if let Some(s) = inst.file.session.clone() {
-        // A game log written in the last minute means it's still running.
-        if logs::last_activity(&root, SystemTime::now() - Duration::from_secs(MIN_SESSION))
-            .is_some()
-        {
+        if running(&inst) {
             return Err(Error::Running(inst.name));
         }
         settle(&mut inst, &s, on);
     }
+    let root = std::path::absolute(&inst.dir).unwrap_or_else(|_| inst.dir.clone());
 
     let enabled: Vec<EnabledMod> = inst
         .file

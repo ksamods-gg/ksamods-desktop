@@ -31,6 +31,7 @@ use ksamods_ops::ksamods_game::logs;
 use ksamods_ops::ksamods_store::instance::Instance;
 use ksamods_ops::ksamods_store::mod_list::ModList;
 use ksamods_ops::mods::Flag;
+use ksamods_ops::user_data::{self, Entry, Kind};
 use ksamods_ops::{env, text};
 use rust_i18n::t;
 
@@ -48,6 +49,7 @@ enum Tab_ {
     Mods,
     Log,
     Backups,
+    Saves,
     Launch,
 }
 
@@ -181,6 +183,12 @@ pub struct Instances {
     follow: Option<Task<()>>,
     /// The selected instance's backups and what each holds.
     backups: Option<(String, Vec<actions::BackupInfo>)>,
+    /// The selected instance's saves and vehicles.
+    user_data: Option<(String, Vec<Entry>, Vec<Entry>)>,
+    rename: Entity<InputState>,
+    /// What the rename dialog renames, and why its name isn't accepted.
+    renaming: Option<(Kind, String)>,
+    rename_error: Option<String>,
     filter: Entity<InputState>,
     new_name: Entity<InputState>,
     args: Entity<InputState>,
@@ -206,6 +214,7 @@ impl Instances {
         let filter = input("instances.filter", window, cx);
         let log_search = input("instances.search_log", window, cx);
         let args = input("instances.args_placeholder", window, cx);
+        let rename = cx.new(|cx| InputState::new(window, cx));
         let subscriptions = vec![
             // Anything a task changed may show here.
             cx.subscribe(&tasks, |this, _, _: &Finished, cx| this.reload(cx)),
@@ -225,6 +234,19 @@ impl Instances {
             cx.subscribe(&log_search, |_, _, e: &InputEvent, cx| {
                 if let InputEvent::Change = e {
                     cx.notify();
+                }
+            }),
+            cx.subscribe_in(&rename, window, |this, _, e: &InputEvent, window, cx| {
+                match e {
+                    InputEvent::Change => {
+                        this.check_rename(cx);
+                        // The dialog draws from this state; redraw it too.
+                        window.refresh();
+                    }
+                    InputEvent::PressEnter { .. } if this.do_rename(cx) => {
+                        window.close_dialog(cx);
+                    }
+                    _ => {}
                 }
             }),
             cx.subscribe(&args, |this, _, e: &InputEvent, cx| {
@@ -249,6 +271,10 @@ impl Instances {
             log_search,
             follow: None,
             backups: None,
+            user_data: None,
+            rename,
+            renaming: None,
+            rename_error: None,
             filter,
             new_name,
             args,
@@ -314,6 +340,7 @@ impl Instances {
                     }
                 }
                 this.load_backups(cx);
+                this.load_user_data(cx);
                 if this.tab == Tab_::Log {
                     this.load_logs(cx);
                 }
@@ -512,6 +539,109 @@ impl Instances {
             });
         })
         .detach();
+    }
+
+    fn load_user_data(&mut self, cx: &mut Context<Self>) {
+        let Some(instance) = self.selected.clone() else {
+            return;
+        };
+        let task = cx.background_spawn({
+            let instance = instance.clone();
+            async move { actions::user_data(&instance) }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                let (saves, vehicles) = result.unwrap_or_else(|error| {
+                    tracing::warn!(%error, "couldn't list saves and vehicles");
+                    Default::default()
+                });
+                this.user_data = Some((instance, saves, vehicles));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Asks for a new name for a save or vehicle; the name is checked as
+    /// it's typed, and nothing is renamed until it's accepted.
+    fn ask_rename(
+        &mut self,
+        kind: Kind,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.renaming = Some((kind, name.clone()));
+        self.rename_error = None;
+        self.rename.update(cx, |input, cx| {
+            input.set_value(name.clone(), window, cx);
+            input.focus(window, cx);
+        });
+        let this = cx.entity().downgrade();
+        let input = self.rename.clone();
+        window.open_alert_dialog(cx, move |alert, _, cx| {
+            let error = this
+                .upgrade()
+                .and_then(|this| this.read(cx).rename_error.clone());
+            let title = match kind {
+                Kind::Save => t!("instances.rename_save", name = name),
+                Kind::Vehicle => t!("instances.rename_vehicle", name = name),
+            };
+            let this = this.clone();
+            alert
+                .title(title.to_string())
+                .child(
+                    v_flex().gap_2().child(Input::new(&input)).child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().danger)
+                            .when(error.is_none(), |d| {
+                                d.text_color(cx.theme().muted_foreground)
+                            })
+                            .child(
+                                error.unwrap_or_else(|| t!("instances.rename_hint").to_string()),
+                            ),
+                    ),
+                )
+                .confirm()
+                .ok_text(t!("instances.rename_ok").to_string())
+                .on_ok(move |_, _, cx| {
+                    this.update(cx, |this, cx| this.do_rename(cx))
+                        .unwrap_or(true)
+                })
+        });
+    }
+
+    fn check_rename(&mut self, cx: &mut Context<Self>) {
+        let (Some((kind, from)), Some(instance)) = (self.renaming.clone(), self.selected.clone())
+        else {
+            return;
+        };
+        let to = self.rename.read(cx).value().to_string();
+        self.rename_error = (to != from)
+            .then(|| user_data::check_rename(Some(&instance), kind, &from, &to).err())
+            .flatten()
+            .map(|e| ksamods_ops::text::error(&e));
+        cx.notify();
+    }
+
+    /// Renames when the typed name is accepted; false keeps the dialog open.
+    fn do_rename(&mut self, cx: &mut Context<Self>) -> bool {
+        self.check_rename(cx);
+        let (Some((kind, from)), Some(instance)) = (self.renaming.clone(), self.selected.clone())
+        else {
+            return true;
+        };
+        if self.rename_error.is_some() {
+            return false;
+        }
+        let to = self.rename.read(cx).value().to_string();
+        self.renaming = None;
+        if to != from {
+            actions::rename_user_data(&self.tasks, instance, kind, from, to, cx);
+        }
+        true
     }
 
     /// Previews restoring `name`; it runs when the user confirms.
@@ -957,13 +1087,19 @@ impl Instances {
             .as_ref()
             .filter(|(i, _)| *i == name)
             .map(|(_, b)| b.len());
+        let user_data = self
+            .user_data
+            .as_ref()
+            .filter(|(i, ..)| *i == name)
+            .map(|(_, s, v)| s.len() + v.len());
         let tabs = TabBar::new("instance-tabs")
             .underline()
             .selected_index(match self.tab {
                 Tab_::Mods => 0,
                 Tab_::Log => 1,
                 Tab_::Backups => 2,
-                Tab_::Launch => 3,
+                Tab_::Saves => 3,
+                Tab_::Launch => 4,
             })
             .child(crate::ui::tab(
                 t!("instances.tab_mods").to_string(),
@@ -981,6 +1117,11 @@ impl Instances {
                 cx,
             ))
             .child(crate::ui::tab(
+                t!("instances.tab_saves").to_string(),
+                user_data,
+                cx,
+            ))
+            .child(crate::ui::tab(
                 t!("instances.tab_launch").to_string(),
                 None,
                 cx,
@@ -990,11 +1131,13 @@ impl Instances {
                     0 => Tab_::Mods,
                     1 => Tab_::Log,
                     2 => Tab_::Backups,
+                    3 => Tab_::Saves,
                     _ => Tab_::Launch,
                 };
                 match this.tab {
                     Tab_::Log => this.load_logs(cx),
                     Tab_::Backups => this.load_backups(cx),
+                    Tab_::Saves => this.load_user_data(cx),
                     _ => {}
                 }
                 cx.notify();
@@ -1004,6 +1147,7 @@ impl Instances {
             Tab_::Mods => self.render_mods(&inst, failure, changing, cx),
             Tab_::Log => self.render_logs(cx),
             Tab_::Backups => self.render_backups(&name, changing, cx),
+            Tab_::Saves => self.render_user_data(&name, changing, cx),
             Tab_::Launch => self.render_launch(&inst, changing, cx),
         };
 
@@ -1871,6 +2015,119 @@ impl Instances {
             .child(chip_row)
             .child(tools)
             .child(body)
+            .into_any_element()
+    }
+
+    fn render_user_data(
+        &mut self,
+        instance: &str,
+        changing: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let Some((_, saves, vehicles)) = self
+            .user_data
+            .as_ref()
+            .filter(|(i, ..)| i == instance)
+            .cloned()
+        else {
+            return div().into_any_element();
+        };
+        let section = |kind: Kind, list: Vec<Entry>, cx: &mut Context<Self>| {
+            let (label, none) = match kind {
+                Kind::Save => (t!("instances.section_saves"), t!("instances.no_saves")),
+                Kind::Vehicle => (
+                    t!("instances.section_vehicles"),
+                    t!("instances.no_vehicles"),
+                ),
+            };
+            let rows: Vec<_> = list
+                .into_iter()
+                .enumerate()
+                .map(|(i, e)| {
+                    let id = (
+                        if kind == Kind::Save {
+                            "save"
+                        } else {
+                            "vehicle"
+                        },
+                        i,
+                    );
+                    let name = e.name.clone();
+                    let detail = match (&e.game_version, &e.updated) {
+                        (Some(v), Some(u)) => t!(
+                            "instances.user_data_detail",
+                            game = v,
+                            updated = u.split('T').next().unwrap_or(u)
+                        )
+                        .to_string(),
+                        (Some(v), None) => t!("instances.user_data_game", game = v).to_string(),
+                        _ => String::new(),
+                    };
+                    let dir = e.dir.clone();
+                    h_flex()
+                        .gap_3()
+                        .px_4()
+                        .py_3()
+                        .border_t_1()
+                        .border_color(theme.border)
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child(e.name))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(detail),
+                                ),
+                        )
+                        .child(
+                            Button::new(id)
+                                .label(t!("instances.rename").to_string())
+                                .outline()
+                                .disabled(changing)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.ask_rename(kind, name.clone(), window, cx)
+                                })),
+                        )
+                        .child(
+                            Button::new((id.0, i + 10_000))
+                                .icon(IconName::Folder)
+                                .ghost()
+                                .tooltip(t!("instances.open_folder_short").to_string())
+                                .on_click(move |_, _, cx| cx.open_with_system(&dir)),
+                        )
+                })
+                .collect();
+            let body = if rows.is_empty() {
+                card(cx).child(
+                    div()
+                        .px_4()
+                        .py_3()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(none.to_string()),
+                )
+            } else {
+                card(cx).children(rows)
+            };
+            v_flex()
+                .gap_2()
+                .child(section_label(label.to_string(), cx))
+                .child(body)
+        };
+        v_flex()
+            .gap_6()
+            .child(section(Kind::Save, saves, cx))
+            .child(section(Kind::Vehicle, vehicles, cx))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(t!("instances.user_data_hint").to_string()),
+            )
             .into_any_element()
     }
 

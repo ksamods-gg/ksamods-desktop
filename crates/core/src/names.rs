@@ -19,6 +19,11 @@ pub enum NameProblem {
     EdgeSpaceOrDot,
     /// `CON`, `NUL`, `COM1` and the like, also with an extension (`CON.txt`).
     Reserved,
+    /// A save or vehicle name with a character the game's own names never
+    /// have: only letters, digits, space, `-` and `_`.
+    NotInGame(char),
+    /// Two spaces in a row, which the game's names never have.
+    DoubleSpace,
 }
 
 const RESERVED: [&str; 22] = [
@@ -53,6 +58,23 @@ pub fn check(name: &str) -> Result<(), NameProblem> {
     Ok(())
 }
 
+/// A save or vehicle name: [`check`], and also the game's own rule
+/// (`SaveName.Sanitize`: letters and digits, space, `-` and `_`, single
+/// spaces), so a renamed one can still be shared (RFC 0085).
+pub fn check_user_data(name: &str) -> Result<(), NameProblem> {
+    check(name)?;
+    if let Some(c) = name
+        .chars()
+        .find(|c| !(c.is_alphanumeric() || matches!(c, ' ' | '-' | '_')))
+    {
+        return Err(NameProblem::NotInGame(c));
+    }
+    if name.contains("  ") {
+        return Err(NameProblem::DoubleSpace);
+    }
+    Ok(())
+}
+
 /// Folder names compare case-insensitively on Windows, so two names that
 /// differ only in case are the same name.
 pub fn same(a: &str, b: &str) -> bool {
@@ -62,6 +84,19 @@ pub fn same(a: &str, b: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn save_names_follow_the_game() {
+        for ok in ["Example Save", "Rover_2", "Mün-Basis 3"] {
+            assert_eq!(check_user_data(ok), Ok(()), "{ok}");
+        }
+        assert_eq!(check_user_data("a.b"), Err(NameProblem::NotInGame('.')));
+        assert_eq!(check_user_data("Run (2)"), Err(NameProblem::NotInGame('(')));
+        assert_eq!(check_user_data("a  b"), Err(NameProblem::DoubleSpace));
+        assert_eq!(check_user_data("a:b"), Err(NameProblem::Character(':')));
+        assert_eq!(check_user_data("nul"), Err(NameProblem::Reserved));
+        assert_eq!(check_user_data(" a"), Err(NameProblem::EdgeSpaceOrDot));
+    }
 
     #[test]
     fn accepts_ordinary_names() {

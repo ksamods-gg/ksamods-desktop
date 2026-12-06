@@ -2,6 +2,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use ksamods_core::channel::Channel;
+use ksamods_ops::user_data::Kind;
 use rust_i18n::t;
 
 mod backup_cmds;
@@ -13,6 +14,7 @@ mod mod_cmds;
 mod pack_cmds;
 mod self_cmds;
 mod setup;
+mod user_data_cmds;
 
 rust_i18n::i18n!("../../locales", fallback = "en");
 
@@ -66,6 +68,16 @@ enum Command {
     Instance {
         #[command(subcommand)]
         action: InstanceAction,
+    },
+    #[command(about = t!("cli.saves").to_string())]
+    Saves {
+        #[command(subcommand)]
+        action: UserDataAction,
+    },
+    #[command(about = t!("cli.vehicles").to_string())]
+    Vehicles {
+        #[command(subcommand)]
+        action: UserDataAction,
     },
     #[command(about = t!("cli.backup").to_string())]
     Backup {
@@ -215,6 +227,24 @@ enum UnsetKey {
 }
 
 #[derive(Subcommand)]
+enum UserDataAction {
+    #[command(about = t!("cli.user_data_list").to_string())]
+    List {
+        #[command(flatten)]
+        target: Target,
+        #[arg(long, help = t!("cli.json").to_string())]
+        json: bool,
+    },
+    #[command(about = t!("cli.user_data_rename").to_string())]
+    Rename {
+        from: String,
+        to: String,
+        #[command(flatten)]
+        target: Target,
+    },
+}
+
+#[derive(Subcommand)]
 enum BackupAction {
     #[command(about = t!("cli.backup_list").to_string())]
     List {
@@ -347,6 +377,8 @@ fn main() -> ExitCode {
                 }),
             }
         }
+        Command::Saves { action } => user_data_cmds::run(Kind::Save, action),
+        Command::Vehicles { action } => user_data_cmds::run(Kind::Vehicle, action),
         Command::Backup { action } => match action {
             BackupAction::List { target } => backup_cmds::list(target.instance.as_deref()),
             BackupAction::Create { target } => backup_cmds::create(target.instance.as_deref()),

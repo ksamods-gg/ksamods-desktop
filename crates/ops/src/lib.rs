@@ -11,6 +11,7 @@ pub mod launch;
 pub mod mods;
 pub mod packs;
 pub mod text;
+pub mod user_data;
 
 use std::path::PathBuf;
 

@@ -48,6 +48,9 @@ pub fn store_error(error: &ksamods_store::Error) -> String {
         E::Name(problem) => name_problem(problem).into(),
         E::InstanceExists(name) => t!("store.err_exists", name = name),
         E::NoInstance(name) => t!("store.err_no_instance", name = name),
+        E::NoUserData { save: true, name } => t!("store.err_no_save", name = name),
+        E::NoUserData { save: false, name } => t!("store.err_no_vehicle", name = name),
+        E::UserDataExists(name) => t!("store.err_user_data_exists", name = name),
         E::InsideSharedProfile { library, profile } => t!(
             "store.err_inside_profile",
             library = library.display(),
@@ -67,6 +70,8 @@ pub fn name_problem(problem: &NameProblem) -> String {
         NameProblem::Character(c) => t!("name.character", c = c),
         NameProblem::EdgeSpaceOrDot => t!("name.edge"),
         NameProblem::Reserved => t!("name.reserved"),
+        NameProblem::NotInGame(c) => t!("name.not_in_game", c = c),
+        NameProblem::DoubleSpace => t!("name.double_space"),
     }
     .to_string()
 }

@@ -29,6 +29,11 @@ pub enum Error {
     InstanceExists(String),
     #[error("no instance named {0}")]
     NoInstance(String),
+    /// `save` is false for a vehicle.
+    #[error("no save or vehicle named {name}")]
+    NoUserData { save: bool, name: String },
+    #[error("a save or vehicle named {0} already exists")]
+    UserDataExists(String),
     #[error("{library} is inside the game's own profile folder {profile}")]
     InsideSharedProfile { library: PathBuf, profile: PathBuf },
     #[error("{path} is there already and ksamods didn't put it there")]

@@ -10,7 +10,7 @@ use ksamods_ops::ksamods_index::{MAX_AGE, Policy};
 use ksamods_ops::ksamods_store::backup::Backup;
 use ksamods_ops::ksamods_store::mod_list::ModList;
 use ksamods_ops::mods::{self, Flag, Target};
-use ksamods_ops::{OnEvent, env, instances, launch, packs, text};
+use ksamods_ops::{OnEvent, env, instances, launch, packs, text, user_data};
 use rust_i18n::t;
 
 use crate::tasks::{Say, Tasks, events};
@@ -591,6 +591,37 @@ pub fn profile_mods() -> Vec<(String, Option<String>)> {
             (id, newest)
         })
         .collect()
+}
+
+/// The instance's saves and vehicles, by name.
+pub fn user_data(instance: &str) -> Result<(Vec<user_data::Entry>, Vec<user_data::Entry>), String> {
+    let (_, saves) = user_data::list(Some(instance), user_data::Kind::Save).map_err(err)?;
+    let (_, vehicles) = user_data::list(Some(instance), user_data::Kind::Vehicle).map_err(err)?;
+    Ok((saves, vehicles))
+}
+
+/// Renames a save or vehicle of the instance (folder and `meta.toml`).
+pub fn rename_user_data(
+    tasks: &Entity<Tasks>,
+    instance: String,
+    kind: user_data::Kind,
+    from: String,
+    to: String,
+    cx: &mut App,
+) {
+    let title = t!("tasks.rename_user_data", name = from).to_string();
+    tasks.update(cx, |tasks, cx| {
+        tasks.run(
+            title,
+            String::new(),
+            true,
+            move |_| {
+                let e = user_data::rename(Some(&instance), kind, &from, &to).map_err(err)?;
+                Ok(t!("user_data.renamed_short", from = from, to = e.name).to_string())
+            },
+            cx,
+        )
+    });
 }
 
 /// The instance's backups, newest first.
