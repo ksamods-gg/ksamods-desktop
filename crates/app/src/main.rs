@@ -27,11 +27,13 @@ mod first_run;
 mod handover;
 mod images;
 mod instances;
+mod pack_dialog;
 mod prefs;
 mod preview;
 mod self_update;
 mod settings_page;
 mod share_dialog;
+mod site;
 mod tasks;
 mod telemetry;
 mod ui;
@@ -139,6 +141,7 @@ impl Shell {
                 cx.notify();
             }),
             cx.observe_global::<self_update::Updates>(|_, cx| cx.notify()),
+            cx.observe_global::<site::Site>(|_, cx| cx.notify()),
             // The index came in: a link may be waiting for it.
             cx.observe_in(&discover, window, |this, _, window, cx| {
                 this.open_pending(window, cx)
@@ -398,10 +401,28 @@ impl Shell {
         } else {
             t!("shell.up_to_date")
         };
+        // Signed in to ksamods.gg: its notifications, with the unread count.
+        let unread = site::get(cx).unread();
+        let notifications = ksamods_ops::share::signed_in().then(|| {
+            SidebarMenu::new().child(
+                SidebarMenuItem::new(t!("site.notifications").to_string())
+                    .icon(IconName::Bell)
+                    .when(unread > 0, |item| {
+                        item.suffix(move |_, cx| {
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().primary)
+                                .child(unread.to_string())
+                        })
+                    })
+                    .on_click(|_, window, cx| site::show_notifications(window, cx)),
+            )
+        });
         Sidebar::new("nav")
             .collapsible(false)
             .header(self.playing_card(cx))
             .child(SidebarMenu::new().children(items))
+            .children(notifications)
             .footer(
                 h_flex()
                     .w_full()
@@ -548,6 +569,7 @@ fn main() {
             cx.set_global(prefs::load());
             ksamods_ops::use_language(prefs::get(cx));
             cx.set_global(self_update::Updates::default());
+            site::start(cx);
             telemetry::app_started(cx);
             cx.background_spawn(async {
                 match ksamods_ops::env::prune_backups() {

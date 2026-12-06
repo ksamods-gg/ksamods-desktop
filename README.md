@@ -32,6 +32,9 @@ command line tool, `ksamods`, that does everything the app does.
   anything. Restore one with a click.
 - **Play.** The right mod loader is fetched and set up for the instance. If a launch fails, the app
   points at the mod most likely to blame.
+- **Your ksamods.gg account.** Rate mods and follow them, with your notifications in the app.
+  Keep an instance on your account and set it up on another computer, and publish an instance's
+  mods as a pack.
 - **Disk usage.** Settings shows what the mod store, backups and caches take up, and cleans up
   releases no instance uses, the caches and old backups.
 - Every download is checked against its sha256, and a release is stored once and shared by every
@@ -90,8 +93,8 @@ left out shows in English. Pick it in Settings, or with `ksamods settings set la
 
 ## Privacy
 
-Crash reports and anonymous usage stats are both off unless you turn them on, during setup or in
-Settings. What is sent and why: [ksamods.gg/privacy](https://ksamods.gg/privacy).
+Crash reports, anonymous usage stats and mod crash hints (which mod a failed launch points at, for
+its author) are all off unless you turn them on, during setup or in Settings. What is sent and why: [ksamods.gg/privacy](https://ksamods.gg/privacy).
 
 ## Build from source
 

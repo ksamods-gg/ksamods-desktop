@@ -47,6 +47,7 @@ pub struct FirstRun {
     packs: bool,
     crash_reports: bool,
     usage_stats: bool,
+    crash_hints: bool,
     error: Option<String>,
 }
 
@@ -91,6 +92,7 @@ impl FirstRun {
             packs: false,
             crash_reports: false,
             usage_stats: false,
+            crash_hints: false,
             error: None,
         }
     }
@@ -180,7 +182,8 @@ impl FirstRun {
                 return;
             }
         };
-        let (crash_reports, usage_stats) = (self.crash_reports, self.usage_stats);
+        let (crash_reports, usage_stats, crash_hints) =
+            (self.crash_reports, self.usage_stats, self.crash_hints);
         let game_dir = self.picked_game.clone();
         let saved = prefs::update(cx, |s| {
             s.library_dir = library_dir;
@@ -189,6 +192,7 @@ impl FirstRun {
             }
             s.crash_reports = crash_reports;
             s.usage_stats = usage_stats;
+            s.crash_hints = crash_hints;
             s.setup_done = true;
         });
         if let Err(e) = saved {
@@ -595,6 +599,16 @@ impl FirstRun {
                                 cx.notify();
                             })),
                         t!("prefs.usage_stats_hint").to_string(),
+                    ))
+                    .child(opt_in(
+                        Checkbox::new("crash-hints")
+                            .label(t!("prefs.crash_hints").to_string())
+                            .checked(self.crash_hints)
+                            .on_click(cx.listener(|this, on: &bool, _, cx| {
+                                this.crash_hints = *on;
+                                cx.notify();
+                            })),
+                        t!("prefs.crash_hints_hint").to_string(),
                     ))
                     .child(
                         h_flex().child(

@@ -1022,3 +1022,68 @@ pub fn import(tasks: &Entity<Tasks>, instance: String, path: std::path::PathBuf,
         )
     });
 }
+
+/// Keeps the instance on the player's ksamods.gg account (M20).
+pub fn sync_push(tasks: &Entity<Tasks>, instance: String, cx: &mut App) {
+    let title = t!("tasks.sync_push", name = instance).to_string();
+    tasks.update(cx, |tasks, cx| {
+        tasks.run(
+            title,
+            String::new(),
+            true,
+            move |_| {
+                let name = ksamods_ops::site::push(Some(&instance)).map_err(err)?;
+                Ok(t!("site.pushed", name = name).to_string())
+            },
+            cx,
+        )
+    });
+}
+
+/// Makes a new instance from one kept on the account and installs its mods,
+/// as an import does; a name already taken gets a number.
+pub fn sync_pull(tasks: &Entity<Tasks>, name: String, cx: &mut App) {
+    let title = t!("tasks.sync_pull", name = name).to_string();
+    tasks.update(cx, |tasks, cx| {
+        tasks.run(
+            title,
+            String::new(),
+            true,
+            move |say| {
+                let on = events(say);
+                let kept = ksamods_ops::site::fetch(&name).map_err(err)?;
+                let created =
+                    ksamods_ops::site::create_from(&kept, &free_name(&name)?).map_err(err)?;
+                let mut target = mods::target(Some(&created.name), true, &on).map_err(err)?;
+                let index = index(&on)?;
+                let plan = target.plan_import(&index, &kept.mods);
+                change(&mut target, &index, &plan, None, say, &on)?;
+                target.apply_list_flags(&kept.mods).map_err(err)?;
+                Ok(t!("plan.done", name = created.name).to_string())
+            },
+            cx,
+        )
+    });
+}
+
+/// Publishes a pack through ksamods.gg (M21), which opens a pull request.
+pub fn publish_pack(
+    tasks: &Entity<Tasks>,
+    form: ksamods_ops::site::PackForm,
+    icon: Option<std::path::PathBuf>,
+    cx: &mut App,
+) {
+    let title = t!("tasks.publish_pack", name = form.name).to_string();
+    tasks.update(cx, |tasks, cx| {
+        tasks.run(
+            title,
+            String::new(),
+            true,
+            move |_| {
+                let url = ksamods_ops::site::publish_pack(&form, icon.as_deref()).map_err(err)?;
+                Ok(t!("site.pack_published", count = form.mods.len(), url = url).to_string())
+            },
+            cx,
+        )
+    });
+}

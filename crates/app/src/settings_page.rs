@@ -600,6 +600,18 @@ impl Render for SettingsPage {
                                 let on = *on;
                                 change(window, cx, |s| s.usage_stats = on);
                             }),
+                        true,
+                        cx,
+                    ))
+                    .child(card_row(
+                        t!("prefs.crash_hints").to_string(),
+                        Some(t!("prefs.crash_hints_hint").to_string().into()),
+                        Switch::new("crash-hints")
+                            .checked(settings.crash_hints)
+                            .on_click(|on: &bool, window, cx| {
+                                let on = *on;
+                                change(window, cx, |s| s.crash_hints = on);
+                            }),
                         false,
                         cx,
                     ))

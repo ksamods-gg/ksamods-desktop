@@ -1,6 +1,6 @@
 //! Discover: search the index, filter, and open a mod's page.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -35,6 +35,7 @@ use ksamods_ops::ksamods_core::resolve;
 use ksamods_ops::ksamods_core::search;
 use ksamods_ops::ksamods_index::{MAX_AGE, Policy};
 use ksamods_ops::shared;
+use ksamods_ops::site::Rating;
 use ksamods_ops::user_data::Kind;
 use ksamods_ops::{env, size_text};
 use rust_i18n::t;
@@ -146,16 +147,18 @@ fn icon(images: &Entity<Images>, listing: &Listing, size: Pixels, cx: &mut App) 
 enum Sort {
     Updated,
     Downloads,
+    Rating,
     Name,
 }
 
 impl Sort {
-    const ALL: [Sort; 3] = [Sort::Updated, Sort::Downloads, Sort::Name];
+    const ALL: [Sort; 4] = [Sort::Updated, Sort::Downloads, Sort::Rating, Sort::Name];
 
     fn label(self) -> String {
         match self {
             Sort::Updated => t!("discover.sort_updated"),
             Sort::Downloads => t!("discover.sort_downloads"),
+            Sort::Rating => t!("discover.sort_rating"),
             Sort::Name => t!("discover.sort_name"),
         }
         .to_string()
@@ -187,12 +190,25 @@ pub struct Mods {
     columns: usize,
     /// Cards open the mod page themselves; the list only knows rows.
     discover: WeakEntity<Discover>,
+    /// From ksamods.gg, by mod id.
+    ratings: Rc<BTreeMap<String, Rating>>,
 }
 
 /// The narrowest a card gets, gap included.
 const CARD_MIN: f32 = 260.;
 
 impl Mods {
+    /// The rating and downloads, for rows and cards.
+    fn facts(&self, listing: &Listing) -> Vec<String> {
+        let rating = self.ratings.get(&listing.id).map(crate::site::stars);
+        let downloads = listing
+            .downloads
+            .as_ref()
+            .filter(|d| d.total > 0)
+            .map(|d| t!("show.downloads", count = d.total).to_string());
+        rating.into_iter().chain(downloads).collect()
+    }
+
     /// What a row or card offers: Install, Open when it's installed, or
     /// how far its install is.
     fn action(&self, data: &Data, pos: usize, cx: &mut App) -> AnyElement {
@@ -284,6 +300,7 @@ impl Mods {
             self.action(data, pos, cx)
         };
         let discover = self.discover.clone();
+        let facts = self.facts(listing);
         let theme = cx.theme();
         let (muted, foreground, border, hover, tile) = (
             theme.muted_foreground,
@@ -351,9 +368,17 @@ impl Mods {
                             .justify_between()
                             .child(
                                 div()
+                                    .min_w_0()
+                                    .truncate()
                                     .text_sm()
                                     .text_color(muted)
-                                    .children(first_tag(listing)),
+                                    .child(
+                                        first_tag(listing)
+                                            .into_iter()
+                                            .chain(facts)
+                                            .collect::<Vec<_>>()
+                                            .join(" · "),
+                                    ),
                             )
                             .child(action),
                     ),
@@ -391,6 +416,16 @@ impl Mods {
                         }
                         Sort::Downloads => found.sort_by_key(|&i| {
                             std::cmp::Reverse(all[i].downloads.as_ref().map_or(0, |d| d.total))
+                        }),
+                        // Best average first, more ratings breaking ties; unrated last.
+                        Sort::Rating => found.sort_by(|&a, &b| {
+                            let key = |i: usize| {
+                                self.ratings
+                                    .get(&all[i].id)
+                                    .map_or((0., 0), |r| (r.average, r.count))
+                            };
+                            let ((av_a, n_a), (av_b, n_b)) = (key(a), key(b));
+                            av_b.total_cmp(&av_a).then(n_b.cmp(&n_a))
                         }),
                     }
                 }
@@ -502,6 +537,7 @@ impl ListDelegate for Mods {
         let installed_in = data.active.clone().filter(|_| data.is_installed(listing));
         let incompatible = data.compat(listing) == Compat::Incompatible;
         let action = self.action(&data, pos, cx);
+        let facts = self.facts(listing);
         let theme = cx.theme();
         let (muted, border) = (theme.muted_foreground, theme.border);
         Some(
@@ -533,12 +569,14 @@ impl ListDelegate for Mods {
                                                 div().text_xs().text_color(muted).child(v)
                                             }),
                                         )
-                                        .children(first_tag(listing).map(|t| {
-                                            div()
-                                                .text_sm()
-                                                .text_color(muted)
-                                                .child(format!("· {t}"))
-                                        }))
+                                        .children(first_tag(listing).into_iter().chain(facts).map(
+                                            |t| {
+                                                div()
+                                                    .text_sm()
+                                                    .text_color(muted)
+                                                    .child(format!("· {t}"))
+                                            },
+                                        ))
                                         .children(installed_in.map(|name| {
                                             Tag::success().outline().rounded_full().small().child(
                                                 t!("discover.installed_in", name = name)
@@ -668,6 +706,7 @@ impl Discover {
             grid: prefs::get(cx).discover_grid,
             columns: 1,
             discover: cx.weak_entity(),
+            ratings: crate::site::get(cx).ratings.clone(),
         };
         let list = cx.new(|cx| ListState::new(mods, window, cx));
         let search =
@@ -694,6 +733,11 @@ impl Discover {
             cx.observe(&images, |this, _, cx| {
                 this.list.update(cx, |_, cx| cx.notify());
                 cx.notify();
+            }),
+            // New ratings, follows or notifications from ksamods.gg.
+            cx.observe_global::<crate::site::Site>(|this, cx| {
+                let ratings = crate::site::get(cx).ratings.clone();
+                this.update_mods(cx, |m| m.ratings = ratings);
             }),
             // Installs, removals and a new active instance change the tags.
             cx.subscribe(&tasks, |this, _, _: &Finished, cx| this.reload(cx)),
@@ -1819,7 +1863,8 @@ impl Discover {
                                                     }),
                                             ),
                                     )
-                                    .child(div().child(a.summary.clone())),
+                                    .child(div().child(a.summary.clone()))
+                                    .child(self.social(listing, cx)),
                             ),
                     )
                     .child(
@@ -1865,6 +1910,48 @@ impl Discover {
                     .child(v_flex().flex_1().min_w_0().gap_4().child(main))
                     .child(side)
                     .overflow_y_scrollbar(),
+            )
+            .into_any_element()
+    }
+
+    /// The mod's rating on ksamods.gg, and buttons to rate and follow it.
+    fn social(&self, listing: &Listing, cx: &mut Context<Self>) -> AnyElement {
+        let site = crate::site::get(cx);
+        let rating = site
+            .ratings
+            .get(&listing.id)
+            .map_or_else(|| t!("site.not_rated").to_string(), crate::site::stars);
+        let rate = match site.mine.get(&listing.id) {
+            Some(mine) => t!("site.your_rating", stars = mine.rating).to_string(),
+            None => t!("site.rate").to_string(),
+        };
+        let following = site.follows.contains(&listing.id);
+        let (id, id2, name) = (
+            listing.id.clone(),
+            listing.id.clone(),
+            listing.name().to_string(),
+        );
+        h_flex()
+            .gap_2()
+            .pt_1()
+            .text_sm()
+            .child(div().text_color(cx.theme().muted_foreground).child(rating))
+            .child(Button::new("rate").small().outline().label(rate).on_click(
+                move |_, window, cx| crate::site::ask_rating(id.clone(), name.clone(), window, cx),
+            ))
+            .child(
+                Button::new("follow")
+                    .small()
+                    .outline()
+                    .icon(IconName::Bell)
+                    .label(if following {
+                        t!("site.following").to_string()
+                    } else {
+                        t!("site.follow").to_string()
+                    })
+                    .on_click(move |_, window, cx| {
+                        crate::site::toggle_follow(id2.clone(), window, cx)
+                    }),
             )
             .into_any_element()
     }

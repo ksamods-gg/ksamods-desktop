@@ -1210,6 +1210,17 @@ impl Instances {
                         cx.listener(|this, _, _, cx| actions::import_profile(&this.tasks, cx)),
                     ),
             )
+            .child(
+                Button::new("from-site")
+                    .icon(IconName::Globe)
+                    .label(t!("site.kept_button").to_string())
+                    .ghost()
+                    .w_full()
+                    .tooltip(t!("site.kept_hint").to_string())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        crate::site::show_kept(this.tasks.clone(), window, cx)
+                    })),
+            )
     }
 
     fn more_menu(&self, is_active: bool, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1249,6 +1260,23 @@ impl Instances {
                         |this, _, cx| {
                             if let Some(n) = this.selected.clone() {
                                 actions::duplicate(&this.tasks, n, cx)
+                            }
+                        },
+                    )),
+                )
+                .separator()
+                .item(
+                    PopupMenuItem::new(t!("site.keep").to_string()).on_click(act(|this, _, cx| {
+                        if let Some(n) = this.selected.clone() {
+                            actions::sync_push(&this.tasks, n, cx)
+                        }
+                    })),
+                )
+                .item(
+                    PopupMenuItem::new(t!("site.publish_pack").to_string()).on_click(act(
+                        |this, window, cx| {
+                            if let Some(n) = this.selected.clone() {
+                                crate::pack_dialog::open(this.tasks.clone(), n, window, cx)
                             }
                         },
                     )),

@@ -68,7 +68,11 @@ pub fn share(
 
 /// The device sign-in (RFC 8628): opens the host's page, shows the code,
 /// and waits for the player to confirm it there; then runs `then`.
-fn sign_in(window: &mut Window, cx: &mut App, then: impl FnOnce(&mut Window, &mut App) + 'static) {
+pub(crate) fn sign_in(
+    window: &mut Window,
+    cx: &mut App,
+    then: impl FnOnce(&mut Window, &mut App) + 'static,
+) {
     let start = cx.background_spawn(async { share::sign_in_start() });
     window
         .spawn(cx, async move |cx| {
