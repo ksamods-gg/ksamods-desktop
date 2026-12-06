@@ -2,6 +2,13 @@
 
 All notable changes to ksamods-desktop. Versions follow [SemVer](https://semver.org/).
 
+## [0.1.3] - 2026-12-06
+
+### Fixed
+- The Playing card in the sidebar fills the sidebar's width.
+- The loader and mod count under the instance's name stay on one line ("Auto loader · 4 mods");
+  a long loader name is cut short instead of wrapping.
+
 ## [0.1.2] - 2026-12-06
 
 A new look for the whole app, and a few new things to do with instances.
