@@ -2,6 +2,27 @@
 
 All notable changes to ksamods-desktop. Versions follow [SemVer](https://semver.org/).
 
+## [1.1.0] - 2026-12-06
+
+Your ksamods.gg account in the app: ratings, follows, instances on your account, and packs.
+
+### Added
+- Discover shows each mod's rating from ksamods.gg and its downloads, and sorts by "Best rated".
+  Rate a mod from 1 to 5 with a short review from its page (`ksamods rate <mod> <1-5>
+  [--review <text>]`, `--remove`); `ksamods show` prints the rating.
+- Follow a mod from its page to hear about its new releases (`ksamods follow`, `unfollow`,
+  `follows`). Your ksamods.gg notifications are in the sidebar with the unread count
+  (`ksamods notifications [--read]`).
+- Keep an instance on your ksamods.gg account from its menu: its mods and versions, profiles,
+  loader and game settings. "From ksamods.gg" sets it up on another computer as a new instance
+  (`ksamods sync list | push | pull | delete`).
+- Publish an instance's enabled mods as a pack, or the next version of your pack, from its menu.
+  ksamods.gg checks it and opens the pull request under your GitHub account
+  (`ksamods pack publish`).
+- Mod crash hints, off until you turn them on in Settings: when a launch fails, the mod it points
+  at, its version, the game version and your other enabled mods go to ksamods.gg, without your
+  account, so the mod's authors see it (`ksamods settings set crash-hints on`).
+
 ## [1.0.0] - 2026-12-06
 
 Mod profiles, a conflict report, 3D vehicle previews, save details, presets, screenshots, and a

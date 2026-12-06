@@ -17,11 +17,6 @@ use crate::share::{Part, agent, answer, bearer, invalid, multipart, sign_out};
 
 pub const API: &str = "https://ksamods.gg/api/app/v1/";
 
-/// [`API`], or `KSAMODS_SITE_API` for testing against a local copy of the site.
-fn api() -> String {
-    std::env::var("KSAMODS_SITE_API").unwrap_or_else(|_| API.to_string())
-}
-
 /// The answer as JSON; a refused token signs out.
 fn done(
     url: &str,
@@ -37,7 +32,7 @@ fn done(
 }
 
 fn get(path: &str, signed_in: bool) -> Result<Value, Error> {
-    let url = format!("{}{path}", api());
+    let url = format!("{API}{path}");
     let mut request = agent().get(&url);
     if signed_in {
         request = request.header("Authorization", format!("Bearer {}", bearer()?));
@@ -47,7 +42,7 @@ fn get(path: &str, signed_in: bool) -> Result<Value, Error> {
 
 /// A PUT or POST with a JSON body (or none), signed in unless `anonymous`.
 fn send(method: &str, path: &str, body: Option<Value>, anonymous: bool) -> Result<Value, Error> {
-    let url = format!("{}{path}", api());
+    let url = format!("{API}{path}");
     let agent = agent();
     let mut request = match method {
         "PUT" => agent.put(&url),
@@ -67,7 +62,7 @@ fn send(method: &str, path: &str, body: Option<Value>, anonymous: bool) -> Resul
 }
 
 fn delete(path: &str) -> Result<(), Error> {
-    let url = format!("{}{path}", api());
+    let url = format!("{API}{path}");
     let request = agent()
         .delete(&url)
         .header("Authorization", format!("Bearer {}", bearer()?));
@@ -75,7 +70,7 @@ fn delete(path: &str) -> Result<(), Error> {
 }
 
 fn parse<T: serde::de::DeserializeOwned>(path: &str, json: Value) -> Result<T, Error> {
-    serde_json::from_value(json).map_err(|e| invalid(&format!("{}{path}", api()), &e.to_string()))
+    serde_json::from_value(json).map_err(|e| invalid(&format!("{API}{path}"), &e.to_string()))
 }
 
 /// A path segment: ids and names can hold spaces and other characters.
@@ -357,7 +352,7 @@ pub fn publish_pack(form: &PackForm, icon: Option<&Path>) -> Result<String, Erro
         parts.push(Part::file("icon", &name, "application/octet-stream", data));
     }
     let (boundary, body) = multipart(&parts);
-    let url = format!("{}packs", api());
+    let url = format!("{API}packs");
     let sent = agent()
         .post(&url)
         .header("Authorization", format!("Bearer {}", bearer()?))
