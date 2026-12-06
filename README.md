@@ -54,6 +54,13 @@ Download the installer for your system from
 Windows is the main target. On Linux, building and the mod tools work; finding and starting the
 game is best effort. The app updates itself when a new release is out.
 
+The installers aren't code-signed yet, so your system warns the first time:
+
+- **Windows:** SmartScreen says "Windows protected your PC". Click **More info**, then
+  **Run anyway**.
+- **macOS:** if it won't open, go to System Settings → Privacy & Security and click
+  **Open Anyway** next to ksamods.
+
 On first start, a short setup finds the game, picks where your instances live, and offers to bring
 in the mods you already have.
 
