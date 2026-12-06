@@ -18,6 +18,7 @@ mod profile_cmds;
 mod self_cmds;
 mod setup;
 mod share_cmds;
+mod site_cmds;
 mod user_data_cmds;
 
 rust_i18n::i18n!("../../locales", fallback = "en");
@@ -96,6 +97,44 @@ enum Command {
         clean: bool,
         #[arg(long, help = t!("cli.json").to_string())]
         json: bool,
+    },
+    #[command(about = t!("cli.rate").to_string())]
+    Rate {
+        #[arg(value_name = "MOD")]
+        id: String,
+        #[arg(value_name = "1-5", help = t!("cli.rate_stars").to_string())]
+        stars: Option<u8>,
+        #[arg(long, value_name = "TEXT", help = t!("cli.rate_review").to_string())]
+        review: Option<String>,
+        #[arg(long, conflicts_with_all = ["stars", "review"], help = t!("cli.rate_remove").to_string())]
+        remove: bool,
+    },
+    #[command(about = t!("cli.follow").to_string())]
+    Follow {
+        #[arg(value_name = "MOD")]
+        id: String,
+    },
+    #[command(about = t!("cli.unfollow").to_string())]
+    Unfollow {
+        #[arg(value_name = "MOD")]
+        id: String,
+    },
+    #[command(about = t!("cli.follows").to_string())]
+    Follows {
+        #[arg(long, help = t!("cli.json").to_string())]
+        json: bool,
+    },
+    #[command(about = t!("cli.notifications").to_string())]
+    Notifications {
+        #[arg(long, help = t!("cli.notifications_read").to_string())]
+        read: bool,
+        #[arg(long, help = t!("cli.json").to_string())]
+        json: bool,
+    },
+    #[command(about = t!("cli.sync").to_string())]
+    Sync {
+        #[command(subcommand)]
+        action: SyncAction,
     },
     #[command(about = t!("cli.conflicts").to_string())]
     Conflicts {
@@ -258,6 +297,8 @@ enum SetKey {
     BackupsDays { days: String },
     #[command(about = t!("cli.set_language").to_string())]
     Language { code: String },
+    #[command(about = t!("cli.set_crash_hints").to_string())]
+    CrashHints { value: String },
 }
 
 #[derive(Clone, clap::ValueEnum)]
@@ -267,6 +308,7 @@ enum UnsetKey {
     Channel,
     BackupsDays,
     Language,
+    CrashHints,
 }
 
 #[derive(Subcommand)]
@@ -451,6 +493,8 @@ enum PackAction {
         #[arg(long, help = t!("cli.dry_run").to_string())]
         dry_run: bool,
     },
+    #[command(about = t!("cli.pack_publish").to_string())]
+    Publish(Box<PublishPack>),
     #[command(about = t!("cli.pack_update").to_string())]
     Update {
         #[command(flatten)]
@@ -460,6 +504,62 @@ enum PackAction {
         #[arg(long, help = t!("cli.dry_run").to_string())]
         dry_run: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum SyncAction {
+    #[command(about = t!("cli.sync_list").to_string())]
+    List {
+        #[arg(long, help = t!("cli.json").to_string())]
+        json: bool,
+    },
+    #[command(about = t!("cli.sync_push").to_string())]
+    Push {
+        #[command(flatten)]
+        target: Target,
+    },
+    #[command(about = t!("cli.sync_pull").to_string())]
+    Pull {
+        name: String,
+        #[arg(long = "as", value_name = "NAME", help = t!("cli.sync_as").to_string())]
+        new_name: Option<String>,
+    },
+    #[command(about = t!("cli.sync_delete").to_string())]
+    Delete { name: String },
+}
+
+#[derive(clap::Args)]
+struct PublishPack {
+    #[command(flatten)]
+    target: Target,
+    #[arg(long, value_name = "PACK", help = t!("cli.publish_of").to_string())]
+    of: Option<String>,
+    #[arg(long, help = t!("cli.publish_id").to_string())]
+    id: Option<String>,
+    #[arg(long)]
+    version: String,
+    #[arg(long)]
+    name: String,
+    #[arg(long, help = t!("cli.publish_authors").to_string())]
+    authors: String,
+    #[arg(long = "abstract", value_name = "TEXT")]
+    summary: String,
+    #[arg(long)]
+    description: Option<String>,
+    #[arg(long)]
+    changelog: Option<String>,
+    #[arg(long, help = t!("cli.publish_license").to_string())]
+    license: String,
+    #[arg(long, value_delimiter = ',')]
+    tags: Vec<String>,
+    #[arg(long, value_name = "URL", help = t!("cli.publish_forums").to_string())]
+    forums: String,
+    #[arg(long, value_name = "URL")]
+    repository: Option<String>,
+    #[arg(long, value_name = "VERSION")]
+    game_min: Option<String>,
+    #[arg(long, value_name = "FILE")]
+    icon: Option<std::path::PathBuf>,
 }
 
 #[derive(Subcommand)]
@@ -539,6 +639,9 @@ fn main() -> ExitCode {
                     SetKey::Language { code } => {
                         game_cmds::settings_set(game_cmds::Key::Language, &code)
                     }
+                    SetKey::CrashHints { value } => {
+                        game_cmds::settings_set(game_cmds::Key::CrashHints, &value)
+                    }
                 },
                 SettingsAction::Unset { key } => game_cmds::settings_unset(match key {
                     UnsetKey::Game => game_cmds::Key::Game,
@@ -546,6 +649,7 @@ fn main() -> ExitCode {
                     UnsetKey::Channel => game_cmds::Key::Channel,
                     UnsetKey::BackupsDays => game_cmds::Key::BackupsDays,
                     UnsetKey::Language => game_cmds::Key::Language,
+                    UnsetKey::CrashHints => game_cmds::Key::CrashHints,
                 }),
             }
         }
@@ -555,6 +659,24 @@ fn main() -> ExitCode {
             user_data_cmds::screenshots(target.instance.as_deref(), json)
         }
         Command::Disk { clean, json } => disk_cmds::run(clean, json),
+        Command::Rate {
+            id,
+            stars,
+            review,
+            remove,
+        } => site_cmds::rate(&id, stars, review.as_deref(), remove),
+        Command::Follow { id } => site_cmds::follow(&id, true),
+        Command::Unfollow { id } => site_cmds::follow(&id, false),
+        Command::Follows { json } => site_cmds::follows(json),
+        Command::Notifications { read, json } => site_cmds::notifications(read, json),
+        Command::Sync { action } => match action {
+            SyncAction::List { json } => site_cmds::sync_list(json),
+            SyncAction::Push { target } => site_cmds::sync_push(target.instance.as_deref()),
+            SyncAction::Pull { name, new_name } => {
+                site_cmds::sync_pull(&name, new_name.as_deref(), cli.offline)
+            }
+            SyncAction::Delete { name } => site_cmds::sync_delete(&name),
+        },
         Command::Conflicts { target, json } => {
             mod_cmds::conflicts(target.instance.as_deref(), json)
         }
@@ -644,6 +766,28 @@ fn main() -> ExitCode {
                 name,
                 dry_run,
             } => pack_cmds::install(&pack, name.as_deref(), dry_run, cli.offline),
+            PackAction::Publish(p) => {
+                let p = *p;
+                site_cmds::pack_publish(
+                    p.target.instance.as_deref(),
+                    site_cmds::PublishArgs {
+                        of: p.of,
+                        id: p.id,
+                        version: p.version,
+                        name: p.name,
+                        authors: p.authors,
+                        summary: p.summary,
+                        description: p.description,
+                        changelog: p.changelog,
+                        license: p.license,
+                        tags: p.tags,
+                        forums: p.forums,
+                        repository: p.repository,
+                        game_min: p.game_min,
+                        icon: p.icon,
+                    },
+                )
+            }
             PackAction::Update {
                 target,
                 to,

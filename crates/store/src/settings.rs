@@ -29,6 +29,9 @@ pub struct Settings {
     /// Opt-in, off until the user turns it on.
     #[serde(default)]
     pub usage_stats: bool,
+    /// Opt-in (M22): tell ksamods.gg which mod a failed launch points at.
+    #[serde(default)]
+    pub crash_hints: bool,
     /// The app's first-run screen has been through.
     #[serde(default)]
     pub setup_done: bool,

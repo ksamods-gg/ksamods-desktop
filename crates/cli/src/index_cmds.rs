@@ -202,6 +202,21 @@ pub fn show(id: &str, json: bool, offline: bool) -> Result<(), Reported> {
     if let Some(downloads) = &listing.downloads {
         facts.push(t!("show.downloads", count = downloads.total).to_string());
     }
+    // Best effort: ratings live on ksamods.gg, not in the index.
+    if !offline
+        && let Some(r) = ksamods_ops::site::ratings()
+            .ok()
+            .and_then(|all| all.get(&listing.id).copied())
+    {
+        facts.push(
+            t!(
+                "show.rating",
+                average = format!("{:.1}", r.average),
+                count = r.count
+            )
+            .to_string(),
+        );
+    }
     println!("{}", facts.join("  ·  "));
     if a.status == Some(ListingStatus::Deprecated) {
         match &a.superseded_by {

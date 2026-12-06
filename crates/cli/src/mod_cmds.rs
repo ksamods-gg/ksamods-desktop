@@ -152,9 +152,19 @@ pub fn import(
     offline: bool,
 ) -> Result<(), Reported> {
     let list = ModList::load(path).map_err(setup::store_failed)?;
+    import_list(&list, instance, dry_run, offline)
+}
+
+/// Installs `list`'s exact versions into an instance, then its flags.
+pub fn import_list(
+    list: &ModList,
+    instance: Option<&str>,
+    dry_run: bool,
+    offline: bool,
+) -> Result<(), Reported> {
     let mut target = mods::target(instance, !dry_run, &print_event).map_err(ops_failed)?;
     let loaded = ksamods_ops::env::load_index(policy(offline), &print_event).map_err(ops_failed)?;
-    let plan = target.plan_import(&loaded.index, &list);
+    let plan = target.plan_import(&loaded.index, list);
     show_plan(&target.instance.name, &plan, &loaded.index);
     if !plan.can_run() {
         return Err(fail(t!("plan.blocked")));
@@ -168,7 +178,7 @@ pub fn import(
             .run(&loaded.index, &plan, &print_event)
             .map_err(ops_failed)?;
     }
-    target.apply_list_flags(&list).map_err(ops_failed)?;
+    target.apply_list_flags(list).map_err(ops_failed)?;
     println!("{}", t!("plan.done", name = target.instance.name));
     Ok(())
 }

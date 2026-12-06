@@ -94,6 +94,7 @@ pub enum Key {
     Channel,
     BackupsDays,
     Language,
+    CrashHints,
 }
 
 /// A language's own name, from its locale file (`language.name`).
@@ -137,6 +138,10 @@ pub fn settings_show(json: bool) -> Result<(), Reported> {
             days => t!("settings.backups_days", count = days).to_string(),
         }
     );
+    println!(
+        "  crash-hints  {}",
+        if settings.crash_hints { "on" } else { "off" }
+    );
     Ok(())
 }
 
@@ -179,6 +184,21 @@ pub fn settings_set(key: Key, value: &str) -> Result<(), Reported> {
             println!("{}", t!("settings.backups_days_set", count = days));
             settings.backups_days = Some(days);
         }
+        Key::CrashHints => {
+            settings.crash_hints = match value.to_ascii_lowercase().as_str() {
+                "on" | "true" | "yes" => true,
+                "off" | "false" | "no" => false,
+                _ => return Err(fail(t!("settings.bad_on_off", value = value))),
+            };
+            println!(
+                "{}",
+                t!(if settings.crash_hints {
+                    "settings.crash_hints_on"
+                } else {
+                    "settings.crash_hints_off"
+                })
+            );
+        }
         Key::Language => {
             let all = ksamods_ops::languages();
             let Some(code) = all.iter().find(|l| l.eq_ignore_ascii_case(value)) else {
@@ -210,6 +230,7 @@ pub fn settings_unset(key: Key) -> Result<(), Reported> {
         Key::Channel => settings.channel = Channel::default(),
         Key::BackupsDays => settings.backups_days = None,
         Key::Language => settings.language = None,
+        Key::CrashHints => settings.crash_hints = false,
     }
     setup::save_settings(&settings, &path)?;
     println!("{}", t!("settings.unset_done"));

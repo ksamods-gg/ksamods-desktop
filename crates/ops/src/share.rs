@@ -27,7 +27,7 @@ pub const DOWNLOADS: [&str; 2] = [
 /// Shown by the host when the player confirms the sign-in.
 pub const CLIENT_ID: &str = "ksamods-desktop";
 
-fn agent() -> ureq::Agent {
+pub(crate) fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(10)))
         .timeout_global(Some(Duration::from_secs(10 * 60)))
@@ -38,7 +38,7 @@ fn agent() -> ureq::Agent {
 }
 
 /// The JSON answer, or the host's `{error, message}` as [`Error::Host`].
-fn answer(
+pub(crate) fn answer(
     url: &str,
     result: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
 ) -> Result<Value, Error> {
@@ -64,7 +64,7 @@ fn answer(
     })
 }
 
-fn invalid(url: &str, what: &str) -> Error {
+pub(crate) fn invalid(url: &str, what: &str) -> Error {
     Error::Index(ksamods_index::Error::Invalid(format!("{url}: {what}")))
 }
 
@@ -208,7 +208,7 @@ fn t_expired() -> String {
 
 /// The bearer token, refreshed when it has expired and the host gave a
 /// refresh token. An expired sign-in without one is dropped.
-fn bearer() -> Result<String, Error> {
+pub(crate) fn bearer() -> Result<String, Error> {
     let path = token_path()?;
     let text = std::fs::read_to_string(&path).map_err(|_| Error::NotSignedIn)?;
     let token: Token = serde_json::from_str(&text).map_err(|_| Error::NotSignedIn)?;
@@ -436,6 +436,71 @@ pub struct Upload {
     pub expires: Option<String>,
 }
 
+/// One field of a `multipart/form-data` body.
+pub(crate) struct Part {
+    name: String,
+    file: Option<String>,
+    kind: &'static str,
+    data: Vec<u8>,
+}
+
+impl Part {
+    pub(crate) fn text(name: &str, value: &str) -> Part {
+        Part {
+            name: name.into(),
+            file: None,
+            kind: "text/plain; charset=utf-8",
+            data: value.as_bytes().to_vec(),
+        }
+    }
+
+    pub(crate) fn file(name: &str, file: &str, kind: &'static str, data: Vec<u8>) -> Part {
+        Part {
+            name: name.into(),
+            file: Some(file.replace('"', "")),
+            kind,
+            data,
+        }
+    }
+}
+
+/// The boundary and body of a `multipart/form-data` request.
+pub(crate) fn multipart(parts: &[Part]) -> (String, Vec<u8>) {
+    let boundary = format!("ksamods-{:x}", now() ^ u64::from(std::process::id()));
+    let mut body = Vec::new();
+    for part in parts {
+        let filename = part
+            .file
+            .as_ref()
+            .map(|f| format!("; filename=\"{f}\""))
+            .unwrap_or_default();
+        body.extend_from_slice(
+            format!(
+                "--{boundary}
+Content-Disposition: form-data; name=\"{}\"{filename}
+Content-Type: {}
+
+",
+                part.name, part.kind
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(&part.data);
+        body.extend_from_slice(
+            b"
+",
+        );
+    }
+    body.extend_from_slice(
+        format!(
+            "--{boundary}--
+"
+        )
+        .as_bytes(),
+    );
+    (boundary, body)
+}
+
 /// Zips the prepared vehicle or save and uploads it with `needs`; for a
 /// new version of an existing listing, `listing` is its id.
 pub fn upload(prepared: &Prepared, needs: &[Need], listing: Option<&str>) -> Result<Upload, Error> {
@@ -450,33 +515,15 @@ pub fn upload(prepared: &Prepared, needs: &[Need], listing: Option<&str>) -> Res
     let _ = std::fs::remove_file(&archive);
     let bytes = bytes?;
 
-    let boundary = format!("ksamods-{:x}", now() ^ u64::from(std::process::id()));
-    let mut body = Vec::new();
-    let mut part = |name: &str, file: Option<&str>, kind: &str, data: &[u8]| {
-        let filename = file
-            .map(|f| format!("; filename=\"{f}\""))
-            .unwrap_or_default();
-        body.extend_from_slice(
-            format!(
-                "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"{filename}\r\nContent-Type: {kind}\r\n\r\n"
-            )
-            .as_bytes(),
-        );
-        body.extend_from_slice(data);
-        body.extend_from_slice(b"\r\n");
-    };
     let zip_name = format!("{}.zip", prepared.entry.name.replace('"', ""));
-    part("archive", Some(&zip_name), "application/zip", &bytes);
-    part(
-        "dependencies",
-        None,
-        "application/toml",
-        dependencies_toml(needs).as_bytes(),
-    );
+    let mut parts = vec![
+        Part::file("archive", &zip_name, "application/zip", bytes),
+        Part::text("dependencies", &dependencies_toml(needs)),
+    ];
     if let Some(id) = listing {
-        part("listing", None, "text/plain", id.as_bytes());
+        parts.push(Part::text("listing", id));
     }
-    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    let (boundary, body) = multipart(&parts);
 
     let url = format!("{API}uploads");
     let sent = agent()

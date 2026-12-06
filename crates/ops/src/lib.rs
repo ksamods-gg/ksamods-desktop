@@ -18,6 +18,7 @@ pub mod profiles;
 pub mod screenshots;
 pub mod share;
 pub mod shared;
+pub mod site;
 pub mod text;
 pub mod user_data;
 

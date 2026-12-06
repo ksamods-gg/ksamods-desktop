@@ -217,12 +217,47 @@ impl Running {
             started = report.game_started,
             "game exited"
         );
-        Ok(Outcome {
+        let outcome = Outcome {
             played_secs,
             exit_ok,
             report,
             output: self.output,
-        })
+        };
+        if outcome.failed() {
+            send_crash_hint(&inst, &outcome.report);
+        }
+        Ok(outcome)
+    }
+}
+
+/// With the player's consent (M22), tells ksamods.gg which mod the failed
+/// launch points at. Callers wait for the game off the UI thread already.
+fn send_crash_hint(inst: &Instance, report: &logs::Report) {
+    let Ok((settings, _)) = env::load_settings() else {
+        return;
+    };
+    let Some(suspect) = report.suspects.first() else {
+        return;
+    };
+    let Some(blamed) = inst.file.mods.get(&suspect.id) else {
+        return;
+    };
+    if !settings.crash_hints {
+        return;
+    }
+    let (id, version) = (suspect.id.clone(), blamed.version.clone());
+    let alongside: Vec<(String, String)> = inst
+        .file
+        .mods
+        .iter()
+        .filter(|(other, m)| m.enabled && **other != id)
+        .map(|(other, m)| (other.clone(), m.version.clone()))
+        .collect();
+    let game = env::game(&settings)
+        .and_then(|g| g.version)
+        .map(|v| v.to_string());
+    if let Err(error) = crate::site::crash_hint(&id, &version, game.as_deref(), &alongside) {
+        tracing::warn!(%error, "crash hint not sent");
     }
 }
 
