@@ -1,0 +1,103 @@
+# ksamods-desktop
+
+A desktop mod manager for Kitten Space Agency (KSA).
+It installs mods from the community content index into separate instances, keeps them up to date,
+and starts the game through the right mod loader. It's the desktop companion to
+[ksamods.gg](https://ksamods.gg).
+
+Written in Rust on [GPUI](https://gpui.rs/) with [GPUI Kit](https://gpui-kit.com/). Comes with a
+command line tool, `ksamods`, that does everything the app does.
+
+## What it does
+
+- **Browse and install mods** from the [community content index](https://github.com/KSAModding/content-index-releases), as a list
+  or as cards. Dependencies come along; conflicts and unsupported game builds are caught before
+  anything changes, and you see the plan first.
+- **Instances.** Each instance has its own mods, saves, vehicles and settings, so a modded career
+  never touches the game you play without mods. Duplicate, export and import them, or make one
+  from the mods already in your game.
+- **Packs.** Make a new instance from a tested set of mod versions.
+- **Updates.** Update one mod or all of them, read what's new first, and pin the ones you want to
+  keep where they are.
+- **Backups.** Saves, vehicles and the mod list are backed up before an update or removal replaces
+  anything. Restore one with a click.
+- **Play.** The right mod loader is fetched and set up for the instance. If a launch fails, the app
+  points at the mod most likely to blame.
+- Every download is checked against its sha256, and a release is stored once and shared by every
+  instance that uses it.
+
+ksamods never changes the game's own profile in Documents, with one exception you have to ask for:
+copying an instance's settings to the game.
+
+## Install
+
+Download the installer for your system from
+[Releases](https://github.com/ksamods-gg/ksamods-desktop/releases/latest):
+
+| System | File |
+|---|---|
+| Windows | `ksamods-desktop_<version>_x64-setup.exe` (or the `.msi`) |
+| Linux | `.AppImage`, `.deb` or `.tar.gz` |
+| macOS (Apple Silicon) | `.dmg`, best effort |
+
+Windows is the main target. On Linux, building and the mod tools work; finding and starting the
+game is best effort. The app updates itself when a new release is out.
+
+On first start, a short setup finds the game, picks where your instances live, and offers to bring
+in the mods you already have.
+
+## The `ksamods` command line tool
+
+The installers put `ksamods` next to the app. A few examples:
+
+```sh
+ksamods search map                    # search the index
+ksamods instance create Career        # a new instance
+ksamods install DeltaVMap             # into the active instance, with what it needs
+ksamods update                        # everything that has a newer fitting release
+ksamods launch                        # start the game for the active instance
+ksamods pack install <pack-id>        # a new instance from a pack
+```
+
+`ksamods --help` lists every command, and `ksamods <command> --help` explains one.
+
+## Privacy
+
+Crash reports and anonymous usage stats are both off unless you turn them on, during setup or in
+Settings. What is sent and why: [ksamods.gg/privacy](https://ksamods.gg/privacy).
+
+## Build from source
+
+You need Rust 1.89 or newer.
+
+```sh
+cargo build --release -p ksamods-desktop -p ksamods-cli
+```
+
+The binaries land in `target/release/` (`ksamods-desktop` and `ksamods`). On Linux, install the
+system libraries first:
+
+```sh
+sudo apt-get install libxkbcommon-x11-dev libwayland-dev libfontconfig-dev \
+  libx11-xcb-dev libxcb1-dev libvulkan-dev libssl-dev
+```
+
+Before sending a change, run what CI runs:
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+The code is split into crates under `crates/`: `core` (index model and dependency resolution),
+`index` (fetching and caching the index), `store` (library, instances, backups), `game` (finding
+the game), `ops` (the operations both front ends share), `cli` and `app`. The user-facing text is
+in `locales/en.yml`.
+
+[PLAN.md](PLAN.md) has the roadmap and [CHANGELOG.md](CHANGELOG.md) what changed in each release.
+
+## License
+
+[PolyForm Noncommercial 1.0.0](LICENSE): free to use, change and share for any noncommercial
+purpose.
