@@ -2,17 +2,18 @@
 //! what they've said so far, and how they ended. The Tasks page shows them;
 //! the shell turns endings into toasts.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tag::Tag;
-use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ksamods_ops::Event;
 use rust_i18n::t;
@@ -72,6 +73,20 @@ pub struct Task {
     pub progress: Option<f32>,
     /// The mod a task is about, such as the one being installed.
     pub about: Option<String>,
+    /// Unix seconds.
+    pub started_at: u64,
+    /// The instance and mod an install put in, for its toast's Undo.
+    pub installed: Option<(String, String)>,
+}
+
+impl Task {
+    /// The instance its key names (`mods:<instance>`, `launch:<instance>`).
+    pub fn instance(&self) -> Option<&str> {
+        self.key
+            .split_once(':')
+            .map(|(_, i)| i)
+            .filter(|i| !i.is_empty())
+    }
 }
 
 /// A task ended.
@@ -80,6 +95,8 @@ pub struct Finished {
     pub ok: bool,
     pub message: String,
     pub announce: bool,
+    /// The instance and mod a successful install put in.
+    pub installed: Option<(String, String)>,
 }
 
 impl EventEmitter<Finished> for Tasks {}
@@ -114,6 +131,8 @@ impl Tasks {
             announce,
             progress: None,
             about: None,
+            started_at: now(),
+            installed: None,
         });
         cx.notify();
 
@@ -167,6 +186,7 @@ impl Tasks {
                     ok,
                     message,
                     announce: task.announce,
+                    installed: task.installed.clone().filter(|_| ok),
                 };
                 cx.emit(finished);
                 cx.notify();
@@ -190,7 +210,14 @@ impl Tasks {
     pub fn is_running(&self, key: &str) -> bool {
         self.list
             .iter()
-            .any(|t| t.key == key && matches!(t.state, State::Running))
+            .any(|t| t.key.eq_ignore_ascii_case(key) && matches!(t.state, State::Running))
+    }
+
+    /// Marks the newest task as installing `id` into `instance`.
+    pub fn installed(&mut self, installed: (String, String)) {
+        if let Some(task) = self.list.last_mut() {
+            task.installed = Some(installed);
+        }
     }
 
     /// Marks the newest task as about `id`.
@@ -219,7 +246,7 @@ impl Tasks {
     pub fn running_for(&self, key: &str) -> Option<(String, Option<f32>)> {
         self.list
             .iter()
-            .find(|t| t.key == key && matches!(t.state, State::Running))
+            .find(|t| t.key.eq_ignore_ascii_case(key) && matches!(t.state, State::Running))
             .map(|t| (t.title.clone(), t.progress))
     }
 
@@ -229,9 +256,16 @@ impl Tasks {
     }
 }
 
+/// Something the Tasks page asks the shell for.
+pub struct BrowseMods;
+
+impl EventEmitter<BrowseMods> for TasksPage {}
+
 /// The Tasks page.
 pub struct TasksPage {
     tasks: Entity<Tasks>,
+    /// Tasks opened or closed by hand, against how they start.
+    toggled: HashSet<usize>,
     _observe: Subscription,
 }
 
@@ -240,105 +274,247 @@ impl TasksPage {
         let observe = cx.observe(&tasks, |_, _, cx| cx.notify());
         Self {
             tasks,
+            toggled: HashSet::new(),
             _observe: observe,
         }
     }
+}
+
+/// Unix seconds now.
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// "just now", "2 min ago", "3 h ago".
+fn ago(at: u64) -> String {
+    let secs = now().saturating_sub(at);
+    match secs {
+        0..60 => t!("tasks.just_now").to_string(),
+        60..3600 => t!("backup.ago_minutes", count = secs / 60).to_string(),
+        _ => t!("backup.ago_hours", count = secs / 3600).to_string(),
+    }
+}
+
+/// "TODAY", "YESTERDAY", "3 DAYS AGO".
+// ponytail: days in UTC, as std has no local offset; a time crate would fix
+// the evening edge if one is approved.
+fn day_label(at: u64) -> String {
+    match (now() / 86_400).saturating_sub(at / 86_400) {
+        0 => t!("instances.today"),
+        1 => t!("instances.yesterday"),
+        days => t!("instances.days_ago", days = days),
+    }
+    .to_uppercase()
 }
 
 impl Render for TasksPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let tasks = self.tasks.read(cx);
-        if tasks.list.is_empty() {
+        let has_finished = tasks.list.len() > tasks.running();
+        let list: Vec<_> = tasks
+            .list
+            .iter()
+            .rev()
+            .map(|t| {
+                (
+                    t.id,
+                    t.title.clone(),
+                    t.instance().map(String::from),
+                    t.started_at,
+                    t.lines.clone(),
+                    match &t.state {
+                        State::Running => None,
+                        State::Done(m) => Some((true, m.clone())),
+                        State::Failed(e) => Some((false, e.clone())),
+                    },
+                    t.progress,
+                )
+            })
+            .collect();
+        let header = |cx: &mut Context<Self>, has_finished: bool| {
+            crate::ui::page_header(
+                t!("nav.tasks").to_string(),
+                None,
+                div().when(has_finished, |this| {
+                    this.child(
+                        Button::new("clear")
+                            .label(t!("tasks.clear").to_string())
+                            .ghost()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.tasks.update(cx, |t, cx| t.clear_finished(cx))
+                            })),
+                    )
+                }),
+                cx,
+            )
+        };
+        if list.is_empty() {
             return v_flex()
                 .size_full()
-                .justify_center()
+                .px_6()
+                .py_5()
+                .child(header(cx, false))
                 .child(
-                    Empty::new().header(
-                        EmptyHeader::new()
-                            .title(EmptyTitle::new().child(t!("tasks.none").to_string()))
-                            .description(
-                                EmptyDescription::new().child(t!("tasks.none_hint").to_string()),
-                            ),
-                    ),
+                    v_flex()
+                        .flex_1()
+                        .justify_center()
+                        .items_center()
+                        .gap_3()
+                        .child(
+                            h_flex()
+                                .size(px(48.))
+                                .justify_center()
+                                .rounded_full()
+                                .bg(theme.secondary)
+                                .text_color(theme.muted_foreground)
+                                .child(Icon::new(IconName::ListChecks)),
+                        )
+                        .child(
+                            div()
+                                .text_lg()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(t!("tasks.none").to_string()),
+                        )
+                        .child(
+                            div()
+                                .max_w(px(420.))
+                                .text_center()
+                                .text_color(theme.muted_foreground)
+                                .child(t!("tasks.none_hint").to_string()),
+                        )
+                        .child(
+                            Button::new("browse")
+                                .icon(IconName::Compass)
+                                .label(t!("tasks.browse").to_string())
+                                .outline()
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(BrowseMods))),
+                        ),
                 )
                 .into_any_element();
         }
-        let has_finished = tasks.list.len() > tasks.running();
-        let cards = tasks.list.iter().rev().map(|task| {
-            let (status, outcome): (AnyElement, Option<(String, Hsla)>) = match &task.state {
-                State::Running => (Spinner::new().small().into_any_element(), None),
-                State::Done(m) => (
-                    Icon::new(IconName::CircleCheck)
-                        .text_color(theme.success)
-                        .into_any_element(),
-                    Some((m.clone(), theme.foreground)),
-                ),
-                State::Failed(e) => (
-                    Icon::new(IconName::CircleX)
-                        .text_color(theme.danger)
-                        .into_any_element(),
-                    Some((e.clone(), theme.danger)),
-                ),
-            };
-            v_flex()
-                .gap_1()
-                .p_3()
-                .rounded_md()
-                .border_1()
-                .border_color(theme.border)
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .child(status)
-                        .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(task.title.clone()),
-                        )
-                        .children(matches!(task.state, State::Running).then(|| {
-                            Tag::secondary()
-                                .small()
-                                .child(t!("tasks.running").to_string())
-                        })),
-                )
-                .children(task.lines.iter().map(|(line, warning)| {
-                    div()
-                        .text_sm()
-                        .text_color(if *warning {
-                            theme.warning
-                        } else {
-                            theme.muted_foreground
-                        })
-                        .child(line.clone())
-                }))
-                .children(outcome.map(|(text, color)| {
-                    div()
-                        .text_sm()
-                        .text_color(color)
-                        .whitespace_normal()
-                        .child(text)
-                }))
-        });
-        v_flex()
+        let mut page = v_flex()
             .id("tasks")
             .size_full()
-            .p_4()
+            .px_6()
+            .py_5()
             .gap_3()
-            .child(
-                h_flex().justify_end().child(
-                    Button::new("clear")
-                        .label(t!("tasks.clear").to_string())
-                        .ghost()
-                        .small()
-                        .disabled(!has_finished)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.tasks.update(cx, |t, cx| t.clear_finished(cx))
-                        })),
-                ),
-            )
-            .children(cards)
-            .overflow_y_scrollbar()
-            .into_any_element()
+            .child(header(cx, has_finished))
+            .overflow_y_scrollbar();
+        let mut day = String::new();
+        for (id, title, instance, started, lines, outcome, progress) in list {
+            let label = day_label(started);
+            if label != day {
+                page = page.child(
+                    div()
+                        .pt_2()
+                        .child(crate::ui::section_label(label.clone(), cx)),
+                );
+                day = label;
+            }
+            let running = outcome.is_none();
+            let failed = matches!(outcome, Some((false, _)));
+            let warned = lines.iter().any(|(_, w)| *w);
+            let open = (running || failed || warned) != self.toggled.contains(&id);
+            let status: AnyElement = match &outcome {
+                None => Spinner::new().into_any_element(),
+                Some((true, _)) => Icon::new(IconName::CircleCheck)
+                    .text_color(theme.success)
+                    .into_any_element(),
+                Some((false, _)) => Icon::new(IconName::CircleX)
+                    .text_color(theme.danger)
+                    .into_any_element(),
+            };
+            let head = h_flex()
+                .id(("task", id))
+                .gap_3()
+                .px_4()
+                .py_3()
+                .cursor_pointer()
+                .child(status)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title),
+                )
+                .children(instance.map(|i| Tag::secondary().outline().rounded_full().child(i)))
+                .child(
+                    div()
+                        .w(px(90.))
+                        .text_right()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(match progress.filter(|_| running) {
+                            Some(p) => format!("{}%", (p * 100.) as u32),
+                            None => ago(started),
+                        }),
+                )
+                .child(
+                    Icon::new(if open {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
+                    .text_color(theme.muted_foreground),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !this.toggled.remove(&id) {
+                        this.toggled.insert(id);
+                    }
+                    cx.notify();
+                }));
+            let body = open.then(|| {
+                v_flex()
+                    .gap_2()
+                    .pl(px(52.))
+                    .pr_4()
+                    .pb_3()
+                    .children(lines.iter().map(|(line, warning)| {
+                        if *warning {
+                            h_flex()
+                                .gap_2()
+                                .px_3()
+                                .py_2()
+                                .rounded_md()
+                                .border_1()
+                                .border_color(theme.warning.opacity(0.4))
+                                .bg(theme.warning.opacity(0.08))
+                                .text_sm()
+                                .text_color(theme.warning)
+                                .child(Icon::new(IconName::TriangleAlert))
+                                .child(div().flex_1().whitespace_normal().child(line.clone()))
+                                .into_any_element()
+                        } else {
+                            div()
+                                .text_sm()
+                                .text_color(theme.muted_foreground)
+                                .whitespace_normal()
+                                .child(line.clone())
+                                .into_any_element()
+                        }
+                    }))
+                    .children(outcome.as_ref().map(|(ok, text)| {
+                        div()
+                            .text_sm()
+                            .whitespace_normal()
+                            .text_color(if *ok { theme.foreground } else { theme.danger })
+                            .child(text.clone())
+                    }))
+            });
+            page = page.child(
+                v_flex()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(head)
+                    .children(body),
+            );
+        }
+        page.into_any_element()
     }
 }

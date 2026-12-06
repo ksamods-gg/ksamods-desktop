@@ -29,7 +29,7 @@ fn index(on: OnEvent) -> Result<Index, String> {
 
 /// The key of tasks that change an instance's mods.
 pub fn mods_key(instance: &str) -> String {
-    format!("mods:{}", instance.to_lowercase())
+    format!("mods:{instance}")
 }
 
 /// The key of a running library move.
@@ -59,7 +59,7 @@ pub fn move_library(tasks: &Entity<Tasks>, to: std::path::PathBuf, cx: &mut App)
 }
 
 pub fn launch_key(instance: &str) -> String {
-    format!("launch:{}", instance.to_lowercase())
+    format!("launch:{instance}")
 }
 
 /// Says the plan, then runs it unless it's blocked. With `pack`, records
@@ -98,6 +98,7 @@ pub fn install(tasks: &Entity<Tasks>, instance: String, id: String, cx: &mut App
     let key = mods_key(&instance);
     let stats = telemetry::usage_on(cx);
     let about = id.clone();
+    let installed = (instance.clone(), id.clone());
     tasks.update(cx, |tasks, cx| {
         tasks.run(
             title,
@@ -118,6 +119,7 @@ pub fn install(tasks: &Entity<Tasks>, instance: String, id: String, cx: &mut App
             cx,
         );
         tasks.about(about);
+        tasks.installed(installed);
     });
 }
 

@@ -98,8 +98,13 @@ impl Shell {
             cx.subscribe_in(
                 &tasks,
                 window,
-                |_, _, done: &tasks::Finished, window, cx| {
+                |this, _, done: &tasks::Finished, window, cx| {
                     if done.ok && !done.announce {
+                        return;
+                    }
+                    if let Some((instance, id)) = done.installed.clone() {
+                        let note = install_toast(this.tasks.clone(), instance, id);
+                        window.push_notification(note, cx);
                         return;
                     }
                     let note = if done.ok {
@@ -112,6 +117,10 @@ impl Shell {
             ),
             cx.observe(&tasks, |_, _, cx| cx.notify()),
             cx.observe(&instances, |_, _, cx| cx.notify()),
+            cx.subscribe(&tasks_page, |this, _, _: &tasks::BrowseMods, cx| {
+                this.page = Page::Discover;
+                cx.notify();
+            }),
             cx.subscribe(&instances, |this, _, go: &instances::Go, cx| {
                 if let instances::Go::Mod { id, changelog } = go {
                     this.discover.update(cx, |d, cx| d.show(id, *changelog, cx));
@@ -450,4 +459,58 @@ fn main() {
             })
             .expect("failed to open window");
         });
+}
+
+/// "Installed X into MP. Ready to play." with Play, and Undo, which removes
+/// the mod again.
+fn install_toast(tasks: Entity<tasks::Tasks>, instance: String, id: String) -> Notification {
+    Notification::new()
+        .with_type(gpui_kit::component::notification::NotificationType::Success)
+        .title(t!("toast.installed", id = id, name = instance).to_string())
+        // Buttons a toast hides before they're read are no use.
+        .autohide(false)
+        .content(move |_, _, cx| {
+            let (play_tasks, undo_tasks) = (tasks.clone(), tasks.clone());
+            let (play_instance, undo_instance, undo_id) =
+                (instance.clone(), instance.clone(), id.clone());
+            v_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(t!("toast.ready").to_string()),
+                )
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("toast-play")
+                                .icon(IconName::Play)
+                                .label(t!("instances.play").to_string())
+                                .primary()
+                                .small()
+                                .on_click(cx.listener(move |note, _, window, cx| {
+                                    actions::play(&play_tasks, play_instance.clone(), cx);
+                                    note.dismiss(window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("toast-undo")
+                                .label(t!("toast.undo").to_string())
+                                .outline()
+                                .small()
+                                .on_click(cx.listener(move |note, _, window, cx| {
+                                    actions::remove(
+                                        &undo_tasks,
+                                        undo_instance.clone(),
+                                        undo_id.clone(),
+                                        cx,
+                                    );
+                                    note.dismiss(window, cx);
+                                })),
+                        ),
+                )
+                .into_any_element()
+        })
 }
