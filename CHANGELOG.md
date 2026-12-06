@@ -2,6 +2,33 @@
 
 All notable changes to ksamods-desktop. Versions follow [SemVer](https://semver.org/).
 
+## [1.0.0] - 2026-12-06
+
+Mod profiles, a conflict report, 3D vehicle previews, save details, presets, screenshots, and a
+language setting.
+
+### Added
+- Mod profiles: save which mods are on in an instance under a name, and switch to it in one step
+  from the Mods tab (`ksamods profile list | save | apply | delete`).
+- A conflict report in the Mods tab lists the parts, materials and textures that two or more
+  enabled mods define or change, in load order, with the one that probably wins
+  (`ksamods conflicts`).
+- Preview any vehicle in 3D, from an instance or from Discover. It's built from your own game
+  install and the instance's mods; no game files ship with the app. Drag to turn it, scroll to
+  zoom. Vehicles in an instance show a small picture.
+- Saves show their in-game time and which craft are where (`ksamods saves show <name>`
+  lists each vessel with where it is and its mass).
+- Game settings presets: save an instance's graphics, controls and sound settings under a name
+  and apply them to any instance from the Launch options tab (`ksamods preset list | save |
+  apply | delete`).
+- A Screenshots tab for each instance (`ksamods screenshots`). Deleting an instance copies its
+  screenshots to Pictures/Kitten Space Agency first.
+- A language setting in Settings > Appearance (`ksamods settings set language <code>`). The
+  README says how to add a translation.
+- Disk usage in Settings: how much space the mod store, loaders, backups and caches take, and a
+  Clean up button that deletes releases no instance uses, empties the caches and deletes old
+  backups (`ksamods disk [--clean]`).
+
 ## [0.1.4] - 2026-12-06
 
 Vehicles and saves: install shared ones, share your own, and rename them safely.

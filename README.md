@@ -18,16 +18,22 @@ command line tool, `ksamods`, that does everything the app does.
   from the mods already in your game. Save an instance's game settings as a preset and apply it
   to any other instance. Browse each instance's screenshots; deleting an instance keeps them in
   your Pictures folder.
+- **Mod profiles.** Save which mods are on in an instance as a named profile and switch between
+  them in one step. A conflict report lists the parts, materials and textures that two mods
+  both define or change, and which one probably wins.
 - **Packs.** Make a new instance from a tested set of mod versions.
 - **Updates.** Update one mod or all of them, read what's new first, and pin the ones you want to
   keep where they are.
 - **Vehicles and saves.** Install shared ones from [ksamods.gg](https://ksamods.gg) with the mods
   they need, rename your own safely, and share them after signing in to ksamods.gg. Preview any
-  vehicle in 3D first, drawn from your own game's files (none ship with the app).
+  vehicle in 3D first, drawn from your own game's files (none ship with the app). Each save shows
+  its in-game time and where its vessels are.
 - **Backups.** Saves, vehicles and the mod list are backed up before an update or removal replaces
   anything. Restore one with a click.
 - **Play.** The right mod loader is fetched and set up for the instance. If a launch fails, the app
   points at the mod most likely to blame.
+- **Disk usage.** Settings shows what the mod store, backups and caches take up, and cleans up
+  releases no instance uses, the caches and old backups.
 - Every download is checked against its sha256, and a release is stored once and shared by every
   instance that uses it.
 
