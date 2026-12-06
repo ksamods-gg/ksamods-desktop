@@ -216,6 +216,146 @@ pub fn read_notifications() -> Result<(), Error> {
     send("POST", "notifications/read", None, false).map(drop)
 }
 
+// --- Live notifications ---
+
+/// Where the site's Reverb server is, and the player's private channel.
+#[derive(Debug, Clone, Deserialize)]
+struct Realtime {
+    key: String,
+    host: String,
+    port: u16,
+    scheme: String,
+    auth_endpoint: String,
+    channel: String,
+    event: String,
+}
+
+/// One Pusher protocol message; `data` is JSON text inside the JSON.
+#[derive(Debug, Deserialize)]
+struct Pushed {
+    event: String,
+    #[serde(default)]
+    channel: Option<String>,
+    #[serde(default)]
+    data: Value,
+}
+
+/// Listens on the player's channel and calls `notified` for each new
+/// notification, until the connection drops or `stop` says so. Events sent
+/// while it isn't listening are lost, so poll after it returns.
+pub fn listen(notified: &dyn Fn(), stop: &dyn Fn() -> bool) -> Result<(), Error> {
+    let config: Realtime = parse("realtime", get("realtime", true)?)?;
+    let ws = if config.scheme == "https" {
+        "wss"
+    } else {
+        "ws"
+    };
+    let url = format!(
+        "{ws}://{}:{}/app/{}?protocol=7&client=ksamods-desktop&version={}",
+        config.host,
+        config.port,
+        config.key,
+        env!("CARGO_PKG_VERSION")
+    );
+    let broken = |e: &dyn std::fmt::Display| invalid(&url, &e.to_string());
+    let (mut socket, _) = tungstenite::connect(&url).map_err(|e| broken(&e))?;
+    // Wakes the read now and then, to check `stop` and keep the line alive.
+    let tick = std::time::Duration::from_secs(30);
+    match socket.get_mut() {
+        tungstenite::stream::MaybeTlsStream::Plain(s) => s.set_read_timeout(Some(tick)),
+        tungstenite::stream::MaybeTlsStream::Rustls(s) => s.sock.set_read_timeout(Some(tick)),
+        _ => Ok(()),
+    }
+    .map_err(|e| broken(&e))?;
+    let mut idle = 0;
+    loop {
+        if stop() {
+            let _ = socket.close(None);
+            return Ok(());
+        }
+        let message = match socket.read() {
+            Ok(m) => m,
+            Err(tungstenite::Error::Io(e))
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                // Quiet for a while: the server expects a ping.
+                idle += 1;
+                if idle % 2 == 0 {
+                    let ping = json!({ "event": "pusher:ping", "data": {} });
+                    socket
+                        .send(ping.to_string().into())
+                        .map_err(|e| broken(&e))?;
+                }
+                continue;
+            }
+            Err(e) => return Err(broken(&e)),
+        };
+        idle = 0;
+        let tungstenite::Message::Text(text) = message else {
+            continue;
+        };
+        let Ok(pushed) = serde_json::from_str::<Pushed>(&text) else {
+            continue;
+        };
+        let data: Value = match &pushed.data {
+            Value::String(inner) => serde_json::from_str(inner).unwrap_or(Value::Null),
+            other => other.clone(),
+        };
+        match pushed.event.as_str() {
+            "pusher:connection_established" => {
+                let socket_id = data["socket_id"].as_str().unwrap_or_default();
+                let auth = authorize(&config, socket_id)?;
+                let subscribe = json!({
+                    "event": "pusher:subscribe",
+                    "data": { "auth": auth, "channel": config.channel },
+                });
+                socket
+                    .send(subscribe.to_string().into())
+                    .map_err(|e| broken(&e))?;
+            }
+            "pusher:ping" => {
+                let pong = json!({ "event": "pusher:pong", "data": {} });
+                socket
+                    .send(pong.to_string().into())
+                    .map_err(|e| broken(&e))?;
+            }
+            "pusher:error" => return Err(broken(&data)),
+            event
+                if event == config.event && pushed.channel.as_deref() == Some(&config.channel) =>
+            {
+                notified()
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The signature that lets this socket join the private channel.
+fn authorize(config: &Realtime, socket_id: &str) -> Result<String, Error> {
+    // The site may give it as a path.
+    let url = &match config.auth_endpoint.starts_with('/') {
+        true => format!("https://ksamods.gg{}", config.auth_endpoint),
+        false => config.auth_endpoint.clone(),
+    };
+    let body = json!({ "socket_id": socket_id, "channel_name": config.channel });
+    let answer = done(
+        url,
+        agent()
+            .post(url)
+            .header("Authorization", format!("Bearer {}", bearer()?))
+            .header("Accept", "application/json")
+            .content_type("application/json")
+            .send(body.to_string().as_bytes()),
+    )?;
+    answer["auth"]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| invalid(url, "no auth in the answer"))
+}
+
 // --- Instances kept on the account (M20) ---
 
 /// What an instance takes to another computer.
@@ -252,6 +392,9 @@ pub struct KeptName {
     pub name: String,
     #[serde(default)]
     pub updated_at: Option<String>,
+    /// Its public id while it's shared.
+    #[serde(default)]
+    pub shared: Option<String>,
 }
 
 pub fn kept() -> Result<Vec<KeptName>, Error> {
@@ -275,6 +418,51 @@ pub fn fetch(name: &str) -> Result<Kept, Error> {
 
 pub fn forget(name: &str) -> Result<(), Error> {
     delete(&format!("instances/{}", segment(name)))
+}
+
+/// A kept instance's public page.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Shared {
+    pub id: String,
+    pub url: String,
+}
+
+/// Shares instance `name` (kept on the account) on a public page. Sharing
+/// again gives the same id.
+pub fn share(name: &str) -> Result<Shared, Error> {
+    let path = format!("instances/{}/share", segment(name));
+    parse(&path, send("POST", &path, None, false)?)
+}
+
+/// Takes the public page down; its id stops working.
+pub fn unshare(name: &str) -> Result<(), Error> {
+    delete(&format!("instances/{}/share", segment(name)))
+}
+
+/// Someone's shared instance. Its launch arguments and game settings stay
+/// with its owner, so those are empty here.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct SharedInstance {
+    pub name: String,
+    #[serde(default)]
+    pub owner: Option<String>,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+    pub url: String,
+    pub data: Kept,
+}
+
+/// The id in a shared instance's id, page or `ksamods://instance/` link.
+pub fn shared_id(text: &str) -> &str {
+    let text = text.trim().trim_end_matches('/');
+    let text = text.split(['?', '#']).next().unwrap_or(text);
+    text.rsplit('/').next().unwrap_or(text)
+}
+
+/// A shared instance, without signing in.
+pub fn shared_instance(id: &str) -> Result<SharedInstance, Error> {
+    let path = format!("shared-instances/{}", segment(shared_id(id)));
+    parse(&path, get(&path, false)?)
 }
 
 /// Makes instance `name` from what was kept, all but its mods: loader,
@@ -393,6 +581,17 @@ pub fn crash_hint(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shared_ids_from_pages_and_links() {
+        for text in [
+            "abc",
+            "https://ksamods.gg/instances/abc/",
+            "ksamods://instance/abc?x=1",
+        ] {
+            assert_eq!(super::shared_id(text), "abc");
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -419,5 +618,9 @@ mod tests {
         };
         let text = serde_json::to_string(&kept).unwrap();
         assert_eq!(serde_json::from_str::<Kept>(&text).unwrap(), kept);
+        // A shared one comes without launch arguments and settings.
+        let shared: Kept =
+            serde_json::from_str(r#"{"format":1,"mods":{"format":1,"mods":[]}}"#).unwrap();
+        assert!(shared.launch_args.is_empty() && shared.settings.is_none());
     }
 }

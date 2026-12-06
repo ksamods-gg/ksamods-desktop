@@ -86,6 +86,31 @@ pub fn notifications(read: bool, json: bool) -> Result<(), Reported> {
     Ok(())
 }
 
+/// Prints each new notification as the site sends it, until stopped.
+pub fn watch_notifications() -> Result<(), Reported> {
+    let seen = std::cell::RefCell::new(
+        site::notifications()
+            .map_err(ops_failed)?
+            .into_iter()
+            .map(|n| n.id)
+            .collect::<std::collections::BTreeSet<_>>(),
+    );
+    println!("{}", t!("site.watching"));
+    let notified = || {
+        let Ok(all) = site::notifications() else {
+            return;
+        };
+        for n in all.iter().rev() {
+            if seen.borrow_mut().insert(n.id.clone()) {
+                println!("* {}", n.text());
+            }
+        }
+    };
+    // ponytail: --watch stops on the first dropped connection; reconnect
+    // here as the app does if anyone keeps it running for long.
+    site::listen(&notified, &|| false).map_err(ops_failed)
+}
+
 pub fn sync_list(json: bool) -> Result<(), Reported> {
     let kept = site::kept().map_err(ops_failed)?;
     if json {
@@ -95,7 +120,11 @@ pub fn sync_list(json: bool) -> Result<(), Reported> {
     } else {
         for k in kept {
             let at = k.updated_at.unwrap_or_default();
-            println!("{}  {}", k.name, at.get(..10).unwrap_or(&at));
+            let shared = k
+                .shared
+                .map(|id| format!("  {}", t!("site.shared_at", id = id)))
+                .unwrap_or_default();
+            println!("{}  {}{shared}", k.name, at.get(..10).unwrap_or(&at));
         }
     }
     Ok(())
@@ -120,6 +149,27 @@ pub fn sync_delete(name: &str) -> Result<(), Reported> {
     site::forget(name).map_err(ops_failed)?;
     println!("{}", t!("site.forgot", name = name));
     Ok(())
+}
+
+/// Shares a kept instance on a public page, or takes the page down.
+pub fn sync_share(name: &str, on: bool) -> Result<(), Reported> {
+    if on {
+        let shared = site::share(name).map_err(ops_failed)?;
+        println!("{}", t!("site.shared", name = name, url = shared.url));
+    } else {
+        site::unshare(name).map_err(ops_failed)?;
+        println!("{}", t!("site.unshared", name = name));
+    }
+    Ok(())
+}
+
+/// Makes a new instance from someone's shared one and installs its mods.
+pub fn sync_get(id: &str, new_name: Option<&str>, offline: bool) -> Result<(), Reported> {
+    let shared = site::shared_instance(id).map_err(ops_failed)?;
+    let name = new_name.unwrap_or(&shared.name);
+    let created = site::create_from(&shared.data, name).map_err(ops_failed)?;
+    println!("{}", t!("site.got_shared", name = created.name));
+    mod_cmds::import_list(&shared.data.mods, Some(&created.name), false, offline)
 }
 
 /// What `ksamods pack publish` was given.

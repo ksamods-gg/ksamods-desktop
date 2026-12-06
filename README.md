@@ -32,9 +32,10 @@ command line tool, `ksamods`, that does everything the app does.
   anything. Restore one with a click.
 - **Play.** The right mod loader is fetched and set up for the instance. If a launch fails, the app
   points at the mod most likely to blame.
-- **Your ksamods.gg account.** Rate mods and follow them, with your notifications in the app.
-  Keep an instance on your account and set it up on another computer, and publish an instance's
-  mods as a pack.
+- **Your ksamods.gg account.** Rate mods and follow them, with your notifications in the app as
+  they arrive. Keep an instance on your account and set it up on another computer, share it on a
+  public page anyone can set it up from, and publish an instance's mods as a pack. The site's
+  "Open in ksamods" buttons open mods, packs, vehicles, saves and shared instances in the app.
 - **Disk usage.** Settings shows what the mod store, backups and caches take up, and cleans up
   releases no instance uses, the caches and old backups.
 - Every download is checked against its sha256, and a release is stored once and shared by every

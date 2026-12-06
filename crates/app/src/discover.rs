@@ -28,6 +28,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ksamods_ops::ksamods_core::channel::{self, Channel};
 use ksamods_ops::ksamods_core::compat::{self, Compat};
+use ksamods_ops::ksamods_core::deeplink::Link;
 use ksamods_ops::ksamods_core::model::{
     Authored, ContentType, Image, Index, Listing, Pack, PackVersion, Release,
 };
@@ -830,6 +831,49 @@ impl Discover {
         if changelog && let Some(page) = &mut self.page {
             page.tab = PageTab::Changelog;
         }
+        true
+    }
+
+    /// Opens what a `ksamods://` link names: a mod's page, a pack's card in
+    /// Packs, or a vehicle or save found by its id in their tab. False when
+    /// the index doesn't have it (or isn't in yet).
+    pub fn show_link(&mut self, link: &Link, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let (view, id) = match link {
+            Link::Mod(id) => return self.show(id, false, cx),
+            Link::Instance(_) => return false,
+            Link::Pack(id) => (View::Packs, id),
+            Link::Vehicle(id) => (View::Vehicles, id),
+            Link::Save(id) => (View::Saves, id),
+        };
+        let Some(data) = self.data(cx) else {
+            return false;
+        };
+        let found = match view {
+            View::Packs => data.index.pack(id).map(|p| p.id.clone()),
+            View::Vehicles => data
+                .vehicles
+                .iter()
+                .find(|l| l.id.eq_ignore_ascii_case(id))
+                .map(|l| l.id.clone()),
+            _ => data
+                .saves
+                .iter()
+                .find(|l| l.id.eq_ignore_ascii_case(id))
+                .map(|l| l.id.clone()),
+        };
+        let Some(id) = found else {
+            return false;
+        };
+        self.page = None;
+        self.view = view;
+        if view == View::Packs {
+            // ponytail: expands the pack's card in place; scroll to it if the
+            // pack list grows long.
+            self.open_packs.insert(id);
+        } else {
+            self.search.update(cx, |s, cx| s.set_value(id, window, cx));
+        }
+        cx.notify();
         true
     }
 

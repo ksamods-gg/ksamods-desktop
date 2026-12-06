@@ -82,7 +82,7 @@ struct Shell {
     /// Shown instead of the pages until the user has been through it.
     first_run: Option<Entity<first_run::FirstRun>>,
     /// A mod a `ksamods://` link asked for, opened once the index is in.
-    pending_link: Option<String>,
+    pending_link: Option<Link>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -216,8 +216,9 @@ impl Shell {
     fn open_link(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
         tracing::info!(url, "opening a link");
         match deeplink::parse(url) {
-            Some(Link::Mod(id)) => {
-                self.pending_link = Some(id);
+            Some(Link::Instance(id)) => site::open_shared(self.tasks.clone(), id, window, cx),
+            Some(link) => {
+                self.pending_link = Some(link);
                 self.open_pending(window, cx);
             }
             None => {
@@ -227,26 +228,31 @@ impl Shell {
         }
     }
 
-    /// Opens the mod a link asked for once setup is done and the index is
-    /// in; says so when the index doesn't list it.
+    /// Opens what a link asked for once setup is done and the index is in;
+    /// says so when the index doesn't list it.
     fn open_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.first_run.is_some() {
             return;
         }
-        let Some(id) = self.pending_link.clone() else {
+        let Some(link) = self.pending_link.clone() else {
             return;
         };
-        let (shown, loaded) = self
-            .discover
-            .update(cx, |d, cx| (d.show(&id, false, cx), d.is_loaded(cx)));
+        let (shown, loaded) = self.discover.update(cx, |d, cx| {
+            (d.show_link(&link, window, cx), d.is_loaded(cx))
+        });
         if shown || loaded {
             self.pending_link = None;
             self.page = Page::Discover;
             cx.notify();
         }
         if !shown && loaded {
-            let note = Notification::error(t!("link.no_mod", id = id).to_string());
-            window.push_notification(note, cx);
+            let note = match &link {
+                Link::Mod(id) => t!("link.no_mod", id = id),
+                Link::Pack(id) | Link::Vehicle(id) | Link::Save(id) | Link::Instance(id) => {
+                    t!("link.not_found", id = id)
+                }
+            };
+            window.push_notification(Notification::error(note.to_string()), cx);
         }
     }
 

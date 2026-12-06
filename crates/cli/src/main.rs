@@ -130,6 +130,8 @@ enum Command {
         read: bool,
         #[arg(long, help = t!("cli.json").to_string())]
         json: bool,
+        #[arg(long, conflicts_with_all = ["read", "json"], help = t!("cli.notifications_watch").to_string())]
+        watch: bool,
     },
     #[command(about = t!("cli.sync").to_string())]
     Sync {
@@ -526,6 +528,17 @@ enum SyncAction {
     },
     #[command(about = t!("cli.sync_delete").to_string())]
     Delete { name: String },
+    #[command(about = t!("cli.sync_share").to_string())]
+    Share { name: String },
+    #[command(about = t!("cli.sync_unshare").to_string())]
+    Unshare { name: String },
+    #[command(about = t!("cli.sync_get").to_string())]
+    Get {
+        #[arg(help = t!("cli.sync_get_id").to_string())]
+        id: String,
+        #[arg(long = "as", value_name = "NAME", help = t!("cli.sync_as").to_string())]
+        new_name: Option<String>,
+    },
 }
 
 #[derive(clap::Args)]
@@ -668,7 +681,8 @@ fn main() -> ExitCode {
         Command::Follow { id } => site_cmds::follow(&id, true),
         Command::Unfollow { id } => site_cmds::follow(&id, false),
         Command::Follows { json } => site_cmds::follows(json),
-        Command::Notifications { read, json } => site_cmds::notifications(read, json),
+        Command::Notifications { watch: true, .. } => site_cmds::watch_notifications(),
+        Command::Notifications { read, json, .. } => site_cmds::notifications(read, json),
         Command::Sync { action } => match action {
             SyncAction::List { json } => site_cmds::sync_list(json),
             SyncAction::Push { target } => site_cmds::sync_push(target.instance.as_deref()),
@@ -676,6 +690,11 @@ fn main() -> ExitCode {
                 site_cmds::sync_pull(&name, new_name.as_deref(), cli.offline)
             }
             SyncAction::Delete { name } => site_cmds::sync_delete(&name),
+            SyncAction::Share { name } => site_cmds::sync_share(&name, true),
+            SyncAction::Unshare { name } => site_cmds::sync_share(&name, false),
+            SyncAction::Get { id, new_name } => {
+                site_cmds::sync_get(&id, new_name.as_deref(), cli.offline)
+            }
         },
         Command::Conflicts { target, json } => {
             mod_cmds::conflicts(target.instance.as_deref(), json)

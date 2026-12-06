@@ -276,6 +276,19 @@ The site gained `https://ksamods.gg/api/app/v1/` for these (ksamods.gg repo, `ro
 ### Release 1.1
 - [x] After M18 to M22: 1.1.0 with a CHANGELOG entry covering M18 to M22; 1.1.1 and 1.1.2 for the Windows app icon, every mod loader in the loader menu, the sidebar and the window title
 
+### More ksamods.gg (owner, 2026-12-06)
+The site side is in the ksamods.gg repo; it also shows public crash reports on mod pages and has a desktop app page.
+- New crate, approved by the owner: `tungstenite` 0.30 (live notifications, over the rustls already built)
+
+### M23 — More links
+- [ ] `ksamods://pack/<id>`, `ksamods://vehicle/<id>`, `ksamods://save/<id>` open them in Discover; `ksamods://instance/<id>` opens a shared instance (M24). The site's "Open in ksamods" buttons use them
+
+### M24 — Shared instances
+- [ ] Share an instance kept on the account on a public page (mods with versions, profiles and loader; not game settings or launch arguments); stop sharing. Anyone sets one up as a new instance from its link. CLI `ksamods sync share <name>`, `sync unshare <name>`, `sync get <id|url>`; "Share on ksamods.gg" in the instance's menu, Share / Stop sharing in "From ksamods.gg"
+
+### M25 — Live notifications
+- [ ] While signed in, stay connected to ksamods.gg's Reverb server (`GET /api/app/v1/realtime`, Pusher protocol) and refresh notifications the moment one arrives; reconnect with backoff, and keep the 15-minute poll. CLI `ksamods notifications --watch`
+
 ### Later / maybe
 - Nothing yet.
  

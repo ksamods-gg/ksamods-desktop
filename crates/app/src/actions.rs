@@ -1050,20 +1050,39 @@ pub fn sync_pull(tasks: &Entity<Tasks>, name: String, cx: &mut App) {
             String::new(),
             true,
             move |say| {
-                let on = events(say);
                 let kept = ksamods_ops::site::fetch(&name).map_err(err)?;
-                let created =
-                    ksamods_ops::site::create_from(&kept, &free_name(&name)?).map_err(err)?;
-                let mut target = mods::target(Some(&created.name), true, &on).map_err(err)?;
-                let index = index(&on)?;
-                let plan = target.plan_import(&index, &kept.mods);
-                change(&mut target, &index, &plan, None, say, &on)?;
-                target.apply_list_flags(&kept.mods).map_err(err)?;
-                Ok(t!("plan.done", name = created.name).to_string())
+                set_up(&kept, &name, say)
             },
             cx,
         )
     });
+}
+
+/// The same for someone's shared instance, already fetched.
+pub fn get_shared(tasks: &Entity<Tasks>, shared: ksamods_ops::site::SharedInstance, cx: &mut App) {
+    let title = t!("tasks.sync_pull", name = shared.name).to_string();
+    tasks.update(cx, |tasks, cx| {
+        tasks.run(
+            title,
+            String::new(),
+            true,
+            move |say| set_up(&shared.data, &shared.name, say),
+            cx,
+        )
+    });
+}
+
+/// A new instance from `kept`, named `name` or the next free name after it,
+/// with its mods installed.
+fn set_up(kept: &ksamods_ops::site::Kept, name: &str, say: Say) -> Result<String, String> {
+    let on = events(say);
+    let created = ksamods_ops::site::create_from(kept, &free_name(name)?).map_err(err)?;
+    let mut target = mods::target(Some(&created.name), true, &on).map_err(err)?;
+    let index = index(&on)?;
+    let plan = target.plan_import(&index, &kept.mods);
+    change(&mut target, &index, &plan, None, say, &on)?;
+    target.apply_list_flags(&kept.mods).map_err(err)?;
+    Ok(t!("plan.done", name = created.name).to_string())
 }
 
 /// Publishes a pack through ksamods.gg (M21), which opens a pull request.

@@ -1273,6 +1273,15 @@ impl Instances {
                     })),
                 )
                 .item(
+                    PopupMenuItem::new(t!("site.share").to_string()).on_click(act(
+                        |this, window, cx| {
+                            if let Some(n) = this.selected.clone() {
+                                crate::site::share(n, window, cx)
+                            }
+                        },
+                    )),
+                )
+                .item(
                     PopupMenuItem::new(t!("site.publish_pack").to_string()).on_click(act(
                         |this, window, cx| {
                             if let Some(n) = this.selected.clone() {

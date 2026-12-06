@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
+use std::sync::mpsc;
 use std::time::Duration;
 
 use gpui_kit::component::WindowExt;
@@ -102,7 +103,8 @@ pub fn refresh(cx: &mut App) {
     .detach();
 }
 
-/// Sets up the global and keeps it fresh.
+/// Sets up the global and keeps it fresh: every 15 minutes, and as soon as
+/// the site pushes a notification while signed in.
 pub fn start(cx: &mut App) {
     cx.set_global(Site::default());
     cx.spawn(async move |cx| {
@@ -114,6 +116,55 @@ pub fn start(cx: &mut App) {
         }
     })
     .detach();
+    let pushed = listen();
+    cx.spawn(async move |cx| {
+        loop {
+            // ponytail: checks the listener every 2 seconds; an async channel
+            // if that ever shows up.
+            cx.background_executor().timer(Duration::from_secs(2)).await;
+            if pushed.try_iter().count() > 0 {
+                cx.update(refresh);
+            }
+        }
+    })
+    .detach();
+}
+
+/// A thread that stays connected to the site's live notifications while
+/// signed in and reconnects when the line drops. Each message on the
+/// channel asks for a refresh.
+fn listen() -> mpsc::Receiver<()> {
+    let (send, receive) = mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("ksamods.gg live".into())
+        .spawn(move || {
+            let mut wait = Duration::from_secs(30);
+            loop {
+                if share::signed_in() {
+                    let started = std::time::Instant::now();
+                    let notified = || {
+                        let _ = send.send(());
+                    };
+                    if let Err(e) = site::listen(&notified, &|| !share::signed_in()) {
+                        tracing::info!(error = %e, "live notifications dropped");
+                    }
+                    // What was sent while away isn't replayed.
+                    notified();
+                    // A line that held a while starts over; one that keeps
+                    // failing is tried less often, up to every 10 minutes.
+                    wait = if started.elapsed() > Duration::from_secs(300) {
+                        Duration::from_secs(30)
+                    } else {
+                        (wait * 2).min(Duration::from_secs(600))
+                    };
+                }
+                std::thread::sleep(wait);
+            }
+        });
+    if let Err(e) = spawned {
+        tracing::warn!(error = %e, "couldn't start live notifications");
+    }
+    receive
 }
 
 /// Runs `work` in the background after signing in if needed, then says how
@@ -298,8 +349,102 @@ pub fn stars(rating: &Rating) -> String {
     format!("★ {:.1} ({})", rating.average, rating.count)
 }
 
+/// Keeps `instance` on the account and shares it on a public page, then
+/// copies the page's address.
+pub fn share(instance: String, window: &mut Window, cx: &mut App) {
+    if !share::signed_in() {
+        crate::share_dialog::sign_in(window, cx, move |window, cx| share(instance, window, cx));
+        return;
+    }
+    let task = cx.background_spawn(async move {
+        let name = site::push(Some(&instance))?;
+        site::share(&name).map(|s| (name, s))
+    });
+    window
+        .spawn(cx, async move |cx| {
+            let result = task.await;
+            let _ = cx.update(|window, cx| {
+                let note = match result {
+                    Ok((name, shared)) => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(shared.url.clone()));
+                        Notification::success(
+                            t!("site.shared_copied", name = name, url = shared.url).to_string(),
+                        )
+                    }
+                    Err(e) => Notification::error(text::error(&e)),
+                };
+                window.push_notification(note, cx);
+            });
+        })
+        .detach();
+}
+
+/// A `ksamods://instance/<id>` link: what the shared instance holds, then
+/// a new instance from it once the player says so.
+pub fn open_shared(
+    tasks: Entity<crate::tasks::Tasks>,
+    id: String,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let task = cx.background_spawn(async move { site::shared_instance(&id) });
+    window
+        .spawn(cx, async move |cx| {
+            let result = task.await;
+            let _ = cx.update(|window, cx| match result {
+                Err(e) => window.push_notification(Notification::error(text::error(&e)), cx),
+                Ok(shared) => {
+                    let mods = shared.data.mods.mods.len();
+                    let loader = shared
+                        .data
+                        .loader
+                        .as_ref()
+                        .map(|l| format!("{} {}", l.id, l.version))
+                        .unwrap_or_else(|| t!("instances.loader_automatic").to_string());
+                    let owner = shared.owner.clone().unwrap_or_default();
+                    let text = t!(
+                        "site.get_shared_text",
+                        owner = owner,
+                        count = mods,
+                        loader = loader
+                    )
+                    .to_string();
+                    let list = shared
+                        .data
+                        .mods
+                        .mods
+                        .iter()
+                        .map(|m| format!("{} {}", m.id, m.version))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let title = t!("site.get_shared_title", name = shared.name).to_string();
+                    window.open_alert_dialog(cx, move |alert, _, cx| {
+                        let theme = cx.theme().clone();
+                        let (tasks, shared) = (tasks.clone(), shared.clone());
+                        alert
+                            .title(title.clone())
+                            .description(text.clone())
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(theme.muted_foreground)
+                                    .child(list.clone()),
+                            )
+                            .confirm()
+                            .ok_text(t!("site.get_shared_ok").to_string())
+                            .on_ok(move |_, _, cx| {
+                                crate::actions::get_shared(&tasks, shared.clone(), cx);
+                                true
+                            })
+                    });
+                }
+            });
+        })
+        .detach();
+}
+
 /// The instances kept on the account (M20), each with Get, which makes a
-/// new instance from it, and Delete.
+/// new instance from it, Share or Stop sharing, and Delete.
 pub fn show_kept(tasks: Entity<crate::tasks::Tasks>, window: &mut Window, cx: &mut App) {
     if !share::signed_in() {
         crate::share_dialog::sign_in(window, cx, move |window, cx| show_kept(tasks, window, cx));
@@ -316,6 +461,7 @@ pub fn show_kept(tasks: Entity<crate::tasks::Tasks>, window: &mut Window, cx: &m
                     let rows = kept.iter().enumerate().map(|(i, k)| {
                         let date = k.updated_at.clone().unwrap_or_default();
                         let (get, forget) = (k.name.clone(), k.name.clone());
+                        let (sharing, shared) = (k.name.clone(), k.shared.is_some());
                         let tasks = tasks.clone();
                         h_flex()
                             .gap_2()
@@ -333,6 +479,28 @@ pub fn show_kept(tasks: Entity<crate::tasks::Tasks>, window: &mut Window, cx: &m
                                     .label(t!("site.kept_get").to_string())
                                     .on_click(move |_, window, cx| {
                                         crate::actions::sync_pull(&tasks, get.clone(), cx);
+                                        window.close_dialog(cx);
+                                    }),
+                            )
+                            .child(
+                                Button::new(("share", i))
+                                    .small()
+                                    .ghost()
+                                    .label(if shared {
+                                        t!("site.unshare").to_string()
+                                    } else {
+                                        t!("site.share_short").to_string()
+                                    })
+                                    .on_click(move |_, window, cx| {
+                                        let name = sharing.clone();
+                                        if shared {
+                                            signed_in_run(window, cx, move || {
+                                                site::unshare(&name)?;
+                                                Ok(t!("site.unshared", name = name).to_string())
+                                            });
+                                        } else {
+                                            share(name, window, cx);
+                                        }
                                         window.close_dialog(cx);
                                     }),
                             )
