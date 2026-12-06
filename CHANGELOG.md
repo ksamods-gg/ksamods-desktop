@@ -2,6 +2,15 @@
 
 All notable changes to ksamods-desktop. Versions follow [SemVer](https://semver.org/).
 
+## [1.1.1] - 2026-12-06
+
+### Fixed
+- On Windows the app has its own icon in the Start menu, taskbar, shortcuts and windows, not the
+  generic one.
+- An instance's mod loader menu lists every mod loader in the index (StarMap, Oxidizer and any
+  that come later) with its releases, so you can pick any of them, not only the one it uses now.
+- Notifications sit in the sidebar with the same spacing as the other pages.
+
 ## [1.1.0] - 2026-12-06
 
 Your ksamods.gg account in the app: ratings, follows, instances on your account, and packs.
