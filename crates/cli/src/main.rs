@@ -6,6 +6,7 @@ use ksamods_ops::user_data::Kind;
 use rust_i18n::t;
 
 mod backup_cmds;
+mod disk_cmds;
 mod game_cmds;
 mod index_cmds;
 mod instance_cmds;
@@ -86,6 +87,13 @@ enum Command {
     Screenshots {
         #[command(flatten)]
         target: Target,
+        #[arg(long, help = t!("cli.json").to_string())]
+        json: bool,
+    },
+    #[command(about = t!("cli.disk").to_string())]
+    Disk {
+        #[arg(long, help = t!("cli.disk_clean").to_string())]
+        clean: bool,
         #[arg(long, help = t!("cli.json").to_string())]
         json: bool,
     },
@@ -546,6 +554,7 @@ fn main() -> ExitCode {
         Command::Screenshots { target, json } => {
             user_data_cmds::screenshots(target.instance.as_deref(), json)
         }
+        Command::Disk { clean, json } => disk_cmds::run(clean, json),
         Command::Conflicts { target, json } => {
             mod_cmds::conflicts(target.instance.as_deref(), json)
         }

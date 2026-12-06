@@ -70,21 +70,105 @@ pub struct SettingsPage {
     tasks: Entity<Tasks>,
     /// The game the settings point at, once looked for: `None` while looking.
     game: Option<Option<Game>>,
-    _observe: [Subscription; 2],
+    /// What the store, loaders, backups and caches take (M17); `None` until
+    /// measured. When it was last measured, and whether a clean-up runs.
+    disk: Option<ksamods_ops::disk::Usage>,
+    measured: Option<std::time::Instant>,
+    cleaning: bool,
+    _observe: [Subscription; 3],
 }
 
 impl SettingsPage {
     pub fn new(tasks: Entity<Tasks>, cx: &mut Context<Self>) -> Self {
         let mut this = Self {
-            tasks,
             game: None,
+            disk: None,
+            measured: None,
+            cleaning: false,
             _observe: [
                 cx.observe_global::<prefs::Prefs>(|this, cx| this.find_game(cx)),
                 cx.observe_global::<self_update::Updates>(|_, cx| cx.notify()),
+                // Installs and removals change the sizes.
+                cx.observe(&tasks, |this, _, cx| this.measure(cx)),
             ],
+            tasks,
         };
         this.find_game(cx);
+        this.measure(cx);
         this
+    }
+
+    /// Measures disk usage off the UI thread, at most every 10 seconds (the
+    /// tasks it follows notify on every bit of progress).
+    fn measure(&mut self, cx: &mut Context<Self>) {
+        if self
+            .measured
+            .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(10))
+        {
+            return;
+        }
+        self.measured = Some(std::time::Instant::now());
+        let task = cx.background_spawn(async { ksamods_ops::disk::usage() });
+        cx.spawn(async move |this, cx| {
+            let usage = task.await;
+            let _ = this.update(cx, |this, cx| {
+                match usage {
+                    Ok(u) => this.disk = Some(u),
+                    Err(error) => tracing::warn!(%error, "couldn't measure disk usage"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Asks, then deletes unused releases, caches and old backups.
+    fn clean_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let this = this.clone();
+            alert
+                .title(t!("prefs.clean_title").to_string())
+                .description(t!("prefs.clean_text").to_string())
+                .confirm()
+                .ok_text(t!("prefs.clean_ok").to_string())
+                .on_ok(move |_, window, cx| {
+                    this.update(cx, |this, cx| this.run_clean_up(window, cx));
+                    true
+                })
+        });
+    }
+
+    fn run_clean_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cleaning = true;
+        cx.notify();
+        let task = cx.background_spawn(async { ksamods_ops::disk::clean() });
+        let this = cx.entity();
+        window
+            .spawn(cx, async move |cx| {
+                let result = task.await;
+                let _ = cx.update(|window, cx| {
+                    let note = match result {
+                        Ok(done) => Notification::success(
+                            t!(
+                                "disk.cleaned",
+                                releases = done.releases,
+                                backups = done.backups,
+                                freed = ksamods_ops::size_text(done.freed)
+                            )
+                            .to_string(),
+                        ),
+                        Err(e) => Notification::error(ksamods_ops::text::error(&e)),
+                    };
+                    window.push_notification(note, cx);
+                    this.update(cx, |this, cx| {
+                        this.cleaning = false;
+                        this.measured = None;
+                        this.measure(cx);
+                    });
+                });
+            })
+            .detach();
     }
 
     /// Looks for the game off the UI thread; detection runs other programs.
@@ -140,6 +224,73 @@ impl SettingsPage {
         self.pick_folder(window, cx, move |dir, _, cx| {
             crate::actions::move_library(&tasks, dir, cx);
         });
+    }
+
+    fn render_disk(&self, cx: &mut Context<Self>) -> AnyElement {
+        let size = ksamods_ops::size_text;
+        let Some(u) = &self.disk else {
+            return card(cx)
+                .child(card_row(
+                    t!("prefs.disk_measuring").to_string(),
+                    None,
+                    div(),
+                    true,
+                    cx,
+                ))
+                .into_any_element();
+        };
+        let value = |text: String| div().text_sm().child(text);
+        let store_hint = (u.unused_releases > 0).then(|| {
+            t!(
+                "disk.unused",
+                count = u.unused_releases,
+                size = size(u.store_unused)
+            )
+            .to_string()
+            .into()
+        });
+        card(cx)
+            .child(card_row(
+                t!("disk.store").to_string(),
+                store_hint,
+                value(size(u.store)),
+                true,
+                cx,
+            ))
+            .child(card_row(
+                t!("disk.loaders").to_string(),
+                None,
+                value(size(u.loaders)),
+                false,
+                cx,
+            ))
+            .child(card_row(
+                t!("disk.backups").to_string(),
+                None,
+                value(size(u.backups)),
+                false,
+                cx,
+            ))
+            .child(card_row(
+                t!("disk.caches").to_string(),
+                Some(t!("prefs.caches_hint").to_string().into()),
+                value(size(u.caches)),
+                false,
+                cx,
+            ))
+            .child(card_row(
+                t!("prefs.clean").to_string(),
+                Some(t!("prefs.clean_hint").to_string().into()),
+                Button::new("clean-up")
+                    .label(t!("prefs.clean_button").to_string())
+                    .outline()
+                    .loading(self.cleaning)
+                    .disabled(self.cleaning)
+                    .on_click(cx.listener(|this, _, window, cx| this.clean_up(window, cx))),
+                false,
+                cx,
+            ))
+            .into_any_element()
     }
 
     fn render_updates(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -358,6 +509,7 @@ impl Render for SettingsPage {
             );
 
         let updates = self.render_updates(cx).into_any_element();
+        let disk = self.render_disk(cx);
         let group = |label: String, body: AnyElement| {
             v_flex().gap_2().child(section_label(label, cx)).child(body)
         };
@@ -404,6 +556,7 @@ impl Render for SettingsPage {
                     ))
                     .into_any_element(),
             ))
+            .child(group(t!("prefs.disk").to_string(), disk))
             .child(group(
                 t!("prefs.appearance").to_string(),
                 card(cx)

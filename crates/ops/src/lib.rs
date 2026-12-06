@@ -6,6 +6,7 @@
 pub mod adopt;
 pub mod app_update;
 pub mod conflicts;
+pub mod disk;
 pub mod env;
 pub mod instances;
 pub mod launch;
