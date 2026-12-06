@@ -81,6 +81,13 @@ enum Command {
         #[command(subcommand)]
         action: UserDataAction,
     },
+    #[command(about = t!("cli.screenshots").to_string())]
+    Screenshots {
+        #[command(flatten)]
+        target: Target,
+        #[arg(long, help = t!("cli.json").to_string())]
+        json: bool,
+    },
     #[command(about = t!("cli.preset").to_string())]
     Preset {
         #[command(subcommand)]
@@ -469,6 +476,9 @@ fn main() -> ExitCode {
         }
         Command::Saves { action } => user_data_cmds::run(Kind::Save, action, cli.offline),
         Command::Vehicles { action } => user_data_cmds::run(Kind::Vehicle, action, cli.offline),
+        Command::Screenshots { target, json } => {
+            user_data_cmds::screenshots(target.instance.as_deref(), json)
+        }
         Command::Preset { action } => match action {
             PresetAction::List => preset_cmds::list(),
             PresetAction::Save {

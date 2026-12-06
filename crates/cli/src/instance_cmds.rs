@@ -133,8 +133,15 @@ pub fn delete(name: &str, yes: bool) -> Result<(), Reported> {
             dir = instance.dir.display()
         )));
     }
-    let (instance, was_active) = ksamods_ops::instances::delete(name).map_err(setup::ops_failed)?;
+    let (instance, was_active, kept) =
+        ksamods_ops::instances::delete(name).map_err(setup::ops_failed)?;
     println!("{}", t!("instance.deleted", name = instance.name));
+    if let Some((count, dir)) = kept {
+        println!(
+            "{}",
+            t!("screenshots.kept", count = count, dir = dir.display())
+        );
+    }
     if was_active {
         println!("{}", t!("instance.no_active"));
     }

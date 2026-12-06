@@ -134,3 +134,31 @@ fn list(kind: Kind, instance: Option<&str>, json: bool) -> Result<(), Reported> 
     }
     Ok(())
 }
+
+/// `screenshots`: the instance's, newest first (M11).
+pub fn screenshots(instance: Option<&str>, json: bool) -> Result<(), Reported> {
+    let (name, dir, shots) = ksamods_ops::screenshots::list(instance).map_err(ops_failed)?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&shots).expect("serializes")
+        );
+        return Ok(());
+    }
+    if shots.is_empty() {
+        println!(
+            "{}",
+            t!("screenshots.none", name = name, dir = dir.display())
+        );
+        return Ok(());
+    }
+    for s in &shots {
+        let taken = s.taken.as_deref().unwrap_or("-");
+        let size = match (s.width, s.height) {
+            (Some(w), Some(h)) => format!("{w}x{h}"),
+            _ => "-".into(),
+        };
+        println!("{taken:19}  {size:>9}  {}", s.path.display());
+    }
+    Ok(())
+}

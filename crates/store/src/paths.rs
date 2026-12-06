@@ -35,6 +35,17 @@ pub fn index_cache_dir() -> io::Result<PathBuf> {
     Ok(app_dir()?.join("cache").join("index"))
 }
 
+/// Where the screenshots of a deleted instance are kept (M11):
+/// `<Pictures>/Kitten Space Agency`.
+pub fn kept_screenshots_dir() -> io::Result<PathBuf> {
+    let dirs = directories::UserDirs::new()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no home directory found"))?;
+    let pictures = dirs
+        .picture_dir()
+        .map_or_else(|| dirs.home_dir().join("Pictures"), PathBuf::from);
+    Ok(pictures.join("Kitten Space Agency"))
+}
+
 pub fn settings_file() -> io::Result<PathBuf> {
     Ok(app_dir()?.join("settings.toml"))
 }

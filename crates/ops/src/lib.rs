@@ -11,6 +11,7 @@ pub mod launch;
 pub mod mods;
 pub mod packs;
 pub mod presets;
+pub mod screenshots;
 pub mod share;
 pub mod shared;
 pub mod text;

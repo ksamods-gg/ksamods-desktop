@@ -229,8 +229,18 @@ The owner's 16 mockups set the look and add features. New operations still go in
 ### M10 — Game settings presets (owner's pick, 2026-12-06)
 - [ ] Save an instance's `settings.toml` (graphics, controls, sound) as a named preset in `<library>/presets/`, apply it to any instance (its old file kept as `settings.toml.ksamods-backup`, refused while the game runs from it), list and delete presets. CLI `ksamods preset list | save | apply | delete`, then a "Settings presets" row in the Launch options tab
 
+### M11 — Screenshot gallery (owner, 2026-12-06; behaviour reference: Borea `Screenshots`)
+- [ ] The game writes `ksa_<yyyyMMdd_HHmmss>_<width>x<height>.png` into `exports/screenshots/` of the profile, so of each instance. List them newest first (png, jpg, jpeg; time and size from the name, else the file's time), CLI `ksamods screenshots`, then a Screenshots tab in the instance with thumbnails, open and open folder
+- [ ] Deleting an instance first copies its screenshots to `Pictures/Kitten Space Agency/<instance>`, never overwriting a file there
+
+### M12 — Language setting (owner, 2026-12-06)
+- [ ] A language setting (app and CLI) that loads extra locale files next to `en.yml`, falling back to English for missing keys. No translations ship yet; they come from the community
+
+### M13 — 3D vehicle preview (owner, 2026-12-06)
+- [ ] Render a vehicle with `wgpu` and `gltf` (owner OK'd both) from the game's and the mods' part models (`.glb`, KTX2 textures), drag to rotate. Shown for an instance's vehicles and for shared vehicles in Discover (parts the instance lacks drawn as boxes). Models are read at runtime from the player's own game install and mods; no game data ever ships with the app or goes into the repo (owner, 2026-12-06)
+
 ### Later / maybe
-- Screenshot gallery; 3D vehicle preview; translations beyond English (the strings are ready from M0).
+- Nothing yet.
  
 ## Open questions
  

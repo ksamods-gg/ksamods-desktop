@@ -12,6 +12,7 @@ pub mod mod_list;
 pub mod mod_store;
 pub mod paths;
 pub mod presets;
+pub mod screenshots;
 pub mod settings;
 pub mod user_data;
 

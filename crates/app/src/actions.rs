@@ -446,9 +446,14 @@ pub fn delete_instance(tasks: &Entity<Tasks>, instance: String, cx: &mut App) {
             key,
             true,
             move |_| {
-                let (gone, _) = instances::delete(&instance).map_err(err)?;
+                let (gone, _, kept) = instances::delete(&instance).map_err(err)?;
                 dismiss_failure(&gone.name);
-                Ok(t!("instance.deleted", name = gone.name).to_string())
+                let mut done = t!("instance.deleted", name = gone.name).to_string();
+                if let Some((count, dir)) = kept {
+                    done += " ";
+                    done += &t!("screenshots.kept", count = count, dir = dir.display());
+                }
+                Ok(done)
             },
             cx,
         )

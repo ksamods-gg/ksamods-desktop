@@ -1,8 +1,11 @@
 //! The library's instances: list, create, and which one is active.
 
+use std::path::PathBuf;
+
 use ksamods_core::names;
 use ksamods_store::instance::Instance;
 use ksamods_store::library::{Broken, Library, LibraryLock};
+use ksamods_store::screenshots;
 
 use crate::{Error, env};
 
@@ -118,12 +121,27 @@ fn copy_settings(
     Ok(to)
 }
 
+/// How many screenshots a deleted instance had, and where they went.
+pub type Kept = (usize, PathBuf);
+
 /// Deletes an instance and its backups. Returns it, and whether it was the
 /// active one (then none is).
-pub fn delete(name: &str) -> Result<(Instance, bool), Error> {
+/// Its screenshots are copied to `<Pictures>/Kitten Space Agency/<name>`
+/// first, and the delete stops when that fails; the third value says how
+/// many went where, when there were any (M11).
+pub fn delete(name: &str) -> Result<(Instance, bool, Option<Kept>), Error> {
     let (mut settings, path) = env::load_settings()?;
     let library = env::library(&settings)?;
     let lock = library.lock()?;
+    let shots = screenshots::list(&screenshots::folder(&library.instance(name)?.dir));
+    let kept = if shots.is_empty() {
+        None
+    } else {
+        let to = ksamods_store::paths::kept_screenshots_dir()
+            .map_err(Error::NoAppDir)?
+            .join(name);
+        Some((screenshots::copy(&shots, &to)?, to))
+    };
     let instance = library.delete(&lock, name)?;
     let was_active = settings
         .active_instance
@@ -133,7 +151,7 @@ pub fn delete(name: &str) -> Result<(Instance, bool), Error> {
         settings.active_instance = None;
         settings.save(&path)?;
     }
-    Ok((instance, was_active))
+    Ok((instance, was_active, kept))
 }
 
 #[cfg(test)]

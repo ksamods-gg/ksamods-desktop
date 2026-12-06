@@ -31,6 +31,7 @@ use ksamods_ops::ksamods_game::logs;
 use ksamods_ops::ksamods_store::instance::Instance;
 use ksamods_ops::ksamods_store::mod_list::ModList;
 use ksamods_ops::mods::Flag;
+use ksamods_ops::screenshots::Shot;
 use ksamods_ops::user_data::{self, Entry, Kind};
 use ksamods_ops::{env, text};
 use rust_i18n::t;
@@ -50,6 +51,7 @@ enum Tab_ {
     Log,
     Backups,
     Saves,
+    Screenshots,
     Launch,
 }
 
@@ -189,6 +191,8 @@ pub struct Instances {
     /// What the rename dialog renames, and why its name isn't accepted.
     renaming: Option<(Kind, String)>,
     rename_error: Option<String>,
+    /// The selected instance's screenshots folder and what's in it (M11).
+    screenshots: Option<(String, PathBuf, Vec<Shot>)>,
     /// The game settings presets (M10), and the name for a new one.
     presets: Vec<String>,
     preset_name: Entity<InputState>,
@@ -279,6 +283,7 @@ impl Instances {
             rename,
             renaming: None,
             rename_error: None,
+            screenshots: None,
             presets: Vec::new(),
             preset_name,
             filter,
@@ -349,6 +354,7 @@ impl Instances {
                 }
                 this.load_backups(cx);
                 this.load_user_data(cx);
+                this.load_screenshots(cx);
                 if this.tab == Tab_::Log {
                     this.load_logs(cx);
                 }
@@ -569,6 +575,124 @@ impl Instances {
             });
         })
         .detach();
+    }
+
+    fn load_screenshots(&mut self, cx: &mut Context<Self>) {
+        let Some(instance) = self.selected.clone() else {
+            return;
+        };
+        let task = cx.background_spawn({
+            let instance = instance.clone();
+            async move { ksamods_ops::screenshots::list(Some(&instance)) }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok((_, dir, shots)) => this.screenshots = Some((instance, dir, shots)),
+                    Err(e) => tracing::warn!(error = %e, "couldn't list screenshots"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The newest screenshots as thumbnails; a click opens one.
+    fn render_screenshots(&mut self, instance: &str, cx: &mut Context<Self>) -> AnyElement {
+        // ponytail: the newest 60 only, decoded full size by gpui's image
+        // cache; make real thumbnails if folders get big and this gets slow.
+        const SHOWN: usize = 60;
+        let theme = cx.theme().clone();
+        let Some((_, dir, shots)) = self
+            .screenshots
+            .as_ref()
+            .filter(|(i, ..)| i == instance)
+            .cloned()
+        else {
+            return div().into_any_element();
+        };
+        let open_dir = {
+            let dir = dir.clone();
+            Button::new("open-screenshots")
+                .icon(IconName::Folder)
+                .label(t!("instances.open_folder_short").to_string())
+                .outline()
+                .small()
+                .on_click(move |_, _, cx| {
+                    let _ = std::fs::create_dir_all(&dir);
+                    cx.open_with_system(&dir)
+                })
+        };
+        let count = if shots.len() > SHOWN {
+            t!(
+                "instances.screenshots_some",
+                shown = SHOWN,
+                count = shots.len()
+            )
+        } else {
+            t!("instances.screenshots_count", count = shots.len())
+        };
+        let header = h_flex()
+            .justify_between()
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(count.to_string()),
+            )
+            .child(open_dir);
+        if shots.is_empty() {
+            return v_flex()
+                .gap_3()
+                .child(header)
+                .child(
+                    card(cx).child(
+                        div()
+                            .px_4()
+                            .py_3()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(t!("instances.no_screenshots").to_string()),
+                    ),
+                )
+                .into_any_element();
+        }
+        let tiles = shots.into_iter().take(SHOWN).enumerate().map(|(i, s)| {
+            let caption = s.taken.clone().unwrap_or_else(|| {
+                s.path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned()
+            });
+            let path = s.path.clone();
+            v_flex()
+                .id(("shot", i))
+                .w(px(220.))
+                .gap_1()
+                .cursor_pointer()
+                .on_click(move |_, _, cx| cx.open_with_system(&path))
+                .child(
+                    img(s.path.clone())
+                        .w(px(220.))
+                        .h(px(124.))
+                        .rounded_md()
+                        .object_fit(ObjectFit::Cover)
+                        .bg(theme.muted),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(caption),
+                )
+        });
+        v_flex()
+            .gap_3()
+            .child(header)
+            .child(h_flex().flex_wrap().gap_3().children(tiles))
+            .into_any_element()
     }
 
     /// Asks for a new name for a save or vehicle; the name is checked as
@@ -1131,6 +1255,11 @@ impl Instances {
             .as_ref()
             .filter(|(i, ..)| *i == name)
             .map(|(_, s, v)| s.len() + v.len());
+        let shot_count = self
+            .screenshots
+            .as_ref()
+            .filter(|(i, ..)| *i == name)
+            .map(|(.., s)| s.len());
         let tabs = TabBar::new("instance-tabs")
             .underline()
             .selected_index(match self.tab {
@@ -1138,7 +1267,8 @@ impl Instances {
                 Tab_::Log => 1,
                 Tab_::Backups => 2,
                 Tab_::Saves => 3,
-                Tab_::Launch => 4,
+                Tab_::Screenshots => 4,
+                Tab_::Launch => 5,
             })
             .child(crate::ui::tab(
                 t!("instances.tab_mods").to_string(),
@@ -1161,6 +1291,11 @@ impl Instances {
                 cx,
             ))
             .child(crate::ui::tab(
+                t!("instances.tab_screenshots").to_string(),
+                shot_count,
+                cx,
+            ))
+            .child(crate::ui::tab(
                 t!("instances.tab_launch").to_string(),
                 None,
                 cx,
@@ -1171,12 +1306,14 @@ impl Instances {
                     1 => Tab_::Log,
                     2 => Tab_::Backups,
                     3 => Tab_::Saves,
+                    4 => Tab_::Screenshots,
                     _ => Tab_::Launch,
                 };
                 match this.tab {
                     Tab_::Log => this.load_logs(cx),
                     Tab_::Backups => this.load_backups(cx),
                     Tab_::Saves => this.load_user_data(cx),
+                    Tab_::Screenshots => this.load_screenshots(cx),
                     _ => {}
                 }
                 cx.notify();
@@ -1187,6 +1324,7 @@ impl Instances {
             Tab_::Log => self.render_logs(cx),
             Tab_::Backups => self.render_backups(&name, changing, cx),
             Tab_::Saves => self.render_user_data(&name, changing, cx),
+            Tab_::Screenshots => self.render_screenshots(&name, cx),
             Tab_::Launch => self.render_launch(&inst, changing, cx),
         };
 
