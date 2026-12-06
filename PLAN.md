@@ -213,18 +213,18 @@ M4 status (2026-12-05), ticked by the owner:
  
 ### M9 — Redesign (owner's mockups, 2026-12-05)
 The owner's 16 mockups set the look and add features. New operations still go into the CLI first.
-- [ ] Shell: sidebar "Playing" card (instance switcher, loader and mod count, Play, install progress), version and update state at the foot, page headers with a subtitle, tab counts
-- [ ] Discover: search with Ctrl+F, sort (recently updated, name), filters menu, tag chips, "N of M shown", "Installed in" pill with Open, inline install progress, restyled grid cards; Packs as cards with their mods and a warning when a pack pins older releases; Vehicles and Saves tabs (empty until ksamods.gg sharing, M8)
-- [ ] Mod page: breadcrumb, Overview / Changelog / Versions tabs, image gallery with thumbnails, side panel with Install, an "Into" instance picker, details and links
-- [ ] Install plan dialog: each mod with what happens to it, the checks (game build, conflicts, backup), download and disk size
-- [ ] Instances: list cards, header actions (Open folder, more menu, Play), Mods table with filter, "Check for updates" and "Add mods", the loader shown as a managed row; an "updates ready" banner; a launch-failed card (disable the mod and play, open the log, report to the author)
-- [ ] Log tab: level filter chips with counts, search, follow, copy, open file, reload
-- [ ] Backups tab: a table (what it contains, size, open folder); backups kept by age (a setting, default 30 days) instead of by count
-- [ ] Launch options tab: loader choice, launch arguments, duplicate, export, delete
-- [ ] Copy an instance's game settings to the game without mods: only `settings.toml`, the game's old one kept as `settings.toml.ksamods-backup`, after a confirm (the one write to the game's own profile; owner OK'd 2026-12-06)
-- [ ] Tasks: grouped by day, expandable rows with the instance and time, "Clear finished", an empty state; toasts with Play and Undo
-- [ ] Settings: sectioned cards, "Move..." for the library (takes instances and backups along), a segmented theme switch
-- [ ] First run: a three-step wizard (find the game, bring in your mods, pick a starting point)
+- [x] Shell: sidebar "Playing" card (instance switcher, loader and mod count, Play, install progress), version and update state at the foot, page headers with a subtitle, tab counts
+- [x] Discover: search with Ctrl+F, sort (recently updated, name), filters menu, tag chips, "N of M shown", "Installed in" pill with Open, inline install progress, restyled grid cards; Packs as cards with their mods and a warning when a pack pins older releases; Vehicles and Saves tabs (empty until ksamods.gg sharing, M8)
+- [x] Mod page: breadcrumb, Overview / Changelog / Versions tabs, image gallery with thumbnails, side panel with Install, an "Into" instance picker, details and links
+- [x] Install plan dialog: each mod with what happens to it, the checks (game build, conflicts, backup), download and disk size
+- [x] Instances: list cards, header actions (Open folder, more menu, Play), Mods table with filter, "Check for updates" and "Add mods", the loader shown as a managed row; an "updates ready" banner; a launch-failed card (disable the mod and play, open the log, report to the author)
+- [x] Log tab: level filter chips with counts, search, follow, copy, open file, reload
+- [x] Backups tab: a table (what it contains, size, open folder); backups kept by age (a setting, default 30 days) instead of by count
+- [x] Launch options tab: loader choice, launch arguments, duplicate, export, delete
+- [x] Copy an instance's game settings to the game without mods: only `settings.toml`, the game's old one kept as `settings.toml.ksamods-backup`, after a confirm (the one write to the game's own profile; owner OK'd 2026-12-06)
+- [x] Tasks: grouped by day, expandable rows with the instance and time, "Clear finished", an empty state; toasts with Play and Undo
+- [x] Settings: sectioned cards, "Move..." for the library (takes instances and backups along), a segmented theme switch
+- [x] First run: a three-step wizard (find the game, bring in your mods, pick a starting point)
 
 ### M10 — Game settings presets (owner's pick, 2026-12-06)
 - [x] Save an instance's `settings.toml` (graphics, controls, sound) as a named preset in `<library>/presets/`, apply it to any instance (its old file kept as `settings.toml.ksamods-backup`, refused while the game runs from it), list and delete presets. CLI `ksamods preset list | save | apply | delete`, then a "Settings presets" row in the Launch options tab
