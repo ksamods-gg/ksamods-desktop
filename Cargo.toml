@@ -33,6 +33,8 @@ ureq = "3.6"
 # M13 vehicle preview (owner OK'd 2026-12-06): part definitions, models and
 # textures read from the player's own game install; wgpu matches GPUI's.
 roxmltree = "0.21"
+# Only for `Frame`, to hand GPUI the preview's pixels; GPUI already builds it.
+image = { version = "0.25", default-features = false }
 gltf = { version = "1.4", default-features = false, features = ["names", "utils"] }
 ktx2 = "0.5"
 ruzstd = "0.9"

@@ -17,7 +17,8 @@ use wgpu::util::DeviceExt as _;
 const WIDTH: f32 = 720.;
 const HEIGHT: f32 = 460.;
 const SAMPLES: u32 = 4;
-const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+/// BGRA, as GPUI keeps its images, so the read-back rows are a frame as is.
+const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8UnormSrgb;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 /// Loads the model with `load` off the UI thread, then shows it in a
@@ -93,32 +94,16 @@ struct Viewer {
 
 impl Viewer {
     fn redraw(&mut self, window: &mut Window, cx: &mut App) {
-        // Half the pixels while dragging, so turning keeps up; full again
-        // on release.
-        let scale = window.scale_factor() * if self.drag.is_some() { 0.5 } else { 1.0 };
+        let scale = window.scale_factor();
         let (w, h) = ((WIDTH * scale) as u32, (HEIGHT * scale) as u32);
-        let rgba = self.gpu.draw(w, h, self.yaw, self.pitch, self.zoom);
-        // A PAM is the plainest format GPUI decodes: a header, then the
-        // RGBA rows as they came back.
-        let mut pam = format!(
-            "P7
-WIDTH {w}
-HEIGHT {h}
-DEPTH 4
-MAXVAL 255
-TUPLTYPE RGB_ALPHA
-ENDHDR
-"
-        )
-        .into_bytes();
-        pam.extend_from_slice(&rgba);
-        match Image::from_bytes(ImageFormat::Pnm, pam).to_image_data(cx.svg_renderer()) {
-            Ok(frame) => {
-                if let Some(old) = self.frame.replace(frame) {
-                    cx.drop_image(old, Some(window));
-                }
-            }
-            Err(error) => tracing::warn!(%error, "preview frame"),
+        let bgra = self.gpu.draw(w, h, self.yaw, self.pitch, self.zoom);
+        // GPUI's own frame type: BGRA bytes in an `RgbaImage`.
+        let Some(buffer) = image::RgbaImage::from_raw(w, h, bgra) else {
+            return;
+        };
+        let frame = Arc::new(RenderImage::new([image::Frame::new(buffer)]));
+        if let Some(old) = self.frame.replace(frame) {
+            cx.drop_image(old, Some(window));
         }
     }
 
@@ -148,16 +133,12 @@ impl Render for Viewer {
             )
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                    this.drag = None;
-                    this.changed(cx);
-                }),
+                cx.listener(|this, _: &MouseUpEvent, _, _| this.drag = None),
             )
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
                 let Some(last) = this.drag else { return };
                 if e.pressed_button != Some(MouseButton::Left) {
                     this.drag = None;
-                    this.changed(cx);
                     return;
                 }
                 let d = e.position - last;
@@ -487,7 +468,7 @@ impl Gpu {
         })
     }
 
-    /// One frame of `w`×`h` pixels, RGBA rows top to bottom.
+    /// One frame of `w`×`h` pixels, BGRA rows top to bottom.
     fn draw(&mut self, w: u32, h: u32, yaw: f32, pitch: f32, zoom: f32) -> Vec<u8> {
         if self.targets.as_ref().is_none_or(|t| t.size != (w, h)) {
             self.targets = Some(targets(&self.device, w, h));

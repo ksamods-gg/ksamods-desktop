@@ -4026,6 +4026,7 @@ name = "ksamods-desktop"
 version = "0.1.4"
 dependencies = [
  "gpui-kit",
+ "image",
  "ksamods-ops",
  "rust-i18n",
  "serde_json",
