@@ -190,6 +190,8 @@ pub struct Instances {
     /// Pictures of the selected instance's vehicles, by name, as they're
     /// drawn; the task drawing the rest.
     thumbnails: HashMap<String, PathBuf>,
+    /// What each listed save holds, by name (M16).
+    save_details: HashMap<String, ksamods_ops::ksamods_game::save::Details>,
     /// Game data two or more of the selected instance's mods touch (M14).
     conflicts: Option<(String, Vec<ksamods_ops::conflicts::Clash>)>,
     thumbnailing: Option<Task<()>>,
@@ -290,6 +292,7 @@ impl Instances {
             backups: None,
             user_data: None,
             thumbnails: HashMap::new(),
+            save_details: HashMap::new(),
             conflicts: None,
             thumbnailing: None,
             rename,
@@ -598,11 +601,31 @@ impl Instances {
         };
         let task = cx.background_spawn({
             let instance = instance.clone();
-            async move { actions::user_data(&instance) }
+            async move {
+                let listed = actions::user_data(&instance);
+                // Read with the list: one universe.xml per save.
+                let details: HashMap<_, _> = listed
+                    .as_ref()
+                    .map(|(saves, _)| {
+                        saves
+                            .iter()
+                            .filter_map(|e| {
+                                let d = ksamods_ops::user_data::details_at(&e.dir)
+                                    .inspect_err(|error| tracing::warn!(%error, "unreadable save"))
+                                    .ok()?;
+                                Some((e.name.clone(), d))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                (listed, details)
+            }
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
+                let (result, details) = result;
+                this.save_details = details;
                 let (saves, vehicles) = result.unwrap_or_else(|error| {
                     tracing::warn!(%error, "couldn't list saves and vehicles");
                     Default::default()
@@ -2467,6 +2490,9 @@ impl Instances {
                     let (view_name, view_instance) = (name.clone(), instance.to_string());
                     let picture =
                         (kind == Kind::Vehicle).then(|| self.thumbnails.get(&name).cloned());
+                    let holds = (kind == Kind::Save)
+                        .then(|| self.save_details.get(&name).map(save_summary))
+                        .flatten();
                     h_flex()
                         .gap_3()
                         .px_4()
@@ -2497,7 +2523,10 @@ impl Instances {
                                         .text_xs()
                                         .text_color(theme.muted_foreground)
                                         .child(detail),
-                                ),
+                                )
+                                .children(holds.map(|h| {
+                                    div().text_xs().text_color(theme.muted_foreground).child(h)
+                                })),
                         )
                         .when(kind == Kind::Vehicle, |row| {
                             row.child(
@@ -3187,4 +3216,51 @@ mod tests {
         assert_eq!(parse_line("2026-12-04 16:51:22 began").1, Some(Plain));
         assert_eq!(parse_line(""), (None, Some(Plain), ""));
     }
+}
+
+/// One line on what a save holds: `In-game 1d 02:03:04 · Gemini7, Rocket
+/// in low orbit of Earth · Kittens out: 3`.
+fn save_summary(d: &ksamods_ops::ksamods_game::save::Details) -> String {
+    use ksamods_ops::ksamods_game::save::{Vessel, words};
+    let mut parts = vec![t!("instances.save_time", time = d.time.short()).to_string()];
+    let crafts: Vec<&Vessel> = d.vessels.iter().filter(|v| !v.kitten).collect();
+    if let Some(first) = crafts.first() {
+        let shown = 3;
+        let mut names = crafts
+            .iter()
+            .take(shown)
+            .map(|v| v.name.clone())
+            .collect::<Vec<_>>()
+            .join(", ");
+        if crafts.len() > shown {
+            names = t!(
+                "instances.save_more",
+                names = names,
+                count = crafts.len() - shown
+            )
+            .to_string();
+        }
+        // Where they are, when they're all in one place.
+        let place = |v: &Vessel| (v.region.clone(), v.body.clone());
+        match place(first) {
+            (Some(r), Some(b)) if crafts.iter().all(|v| place(v) == place(first)) => {
+                let r = words(&r).to_lowercase();
+                parts.push(
+                    t!(
+                        "instances.save_crafts_at",
+                        names = names,
+                        region = r,
+                        body = b
+                    )
+                    .to_string(),
+                )
+            }
+            _ => parts.push(names),
+        }
+    }
+    let kittens = d.vessels.iter().filter(|v| v.kitten).count();
+    if kittens > 0 {
+        parts.push(t!("instances.save_kittens", count = kittens).to_string());
+    }
+    parts.join(" · ")
 }

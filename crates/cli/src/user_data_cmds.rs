@@ -1,5 +1,5 @@
-//! `saves` and `vehicles`: `list`, `rename`, `find`, `install` and
-//! `share` (M8).
+//! `saves` and `vehicles`: `list`, `show` (saves, M16), `rename`, `find`,
+//! `install` and `share` (M8).
 
 use ksamods_core::channel;
 use ksamods_ops::shared;
@@ -29,6 +29,12 @@ pub fn run(kind: Kind, action: UserDataAction, offline: bool) -> Result<(), Repo
         UserDataAction::Share(args) => crate::share_cmds::share(kind, args),
         UserDataAction::Model { name, target } => model(&name, target.instance.as_deref()),
         UserDataAction::List { target, json } => list(kind, target.instance.as_deref(), json),
+        UserDataAction::Show { name, target, json } => match kind {
+            Kind::Save => show(&name, target.instance.as_deref(), json),
+            Kind::Vehicle => Err(crate::setup::fail(
+                t!("user_data.show_saves_only").to_string(),
+            )),
+        },
         UserDataAction::Rename { from, to, target } => {
             let e = user_data::rename(target.instance.as_deref(), kind, &from, &to)
                 .map_err(ops_failed)?;
@@ -162,6 +168,49 @@ pub fn screenshots(instance: Option<&str>, json: bool) -> Result<(), Reported> {
         println!("{taken:19}  {size:>9}  {}", s.path.display());
     }
     Ok(())
+}
+
+/// `saves show <name>`: the in-game time, systems and vessels (M16).
+fn show(name: &str, instance: Option<&str>, json: bool) -> Result<(), Reported> {
+    let d = user_data::save_details(instance, name).map_err(ops_failed)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&d).expect("serializes"));
+        return Ok(());
+    }
+    println!("{}", t!("save.time", time = d.time.short()));
+    println!("{}", t!("save.systems", systems = d.systems.join(", ")));
+    if d.vessels.is_empty() {
+        println!("{}", t!("save.no_vessels"));
+    }
+    for v in &d.vessels {
+        println!("  {}", vessel_line(v));
+    }
+    Ok(())
+}
+
+/// `Gemini7 (kitten) · Low orbit of Earth · Freefall · 3,396 kg`
+pub fn vessel_line(v: &ksamods_ops::ksamods_game::save::Vessel) -> String {
+    use ksamods_ops::ksamods_game::save::words;
+    let mut parts = vec![if v.kitten {
+        t!("save.kitten", name = v.name).to_string()
+    } else {
+        v.name.clone()
+    }];
+    match (&v.region, &v.body) {
+        (Some(r), Some(b)) => {
+            parts.push(t!("save.region_of", region = words(r), body = b).to_string())
+        }
+        (Some(r), None) => parts.push(words(r)),
+        (None, Some(b)) => parts.push(b.clone()),
+        (None, None) => {}
+    }
+    if let Some(s) = &v.situation {
+        parts.push(words(s));
+    }
+    if let Some(kg) = v.mass_kg {
+        parts.push(format!("{kg:.0} kg"));
+    }
+    parts.join(" · ")
 }
 
 /// `vehicles model <name>`: what the 3D preview would draw (M13), for

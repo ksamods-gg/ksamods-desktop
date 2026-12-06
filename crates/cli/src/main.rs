@@ -270,6 +270,14 @@ enum UserDataAction {
         #[arg(long, help = t!("cli.json").to_string())]
         json: bool,
     },
+    #[command(about = t!("cli.save_show").to_string())]
+    Show {
+        name: String,
+        #[command(flatten)]
+        target: Target,
+        #[arg(long, help = t!("cli.json").to_string())]
+        json: bool,
+    },
     #[command(about = t!("cli.user_data_rename").to_string())]
     Rename {
         from: String,
