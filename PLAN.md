@@ -259,19 +259,19 @@ The owner's 16 mockups set the look and add features. New operations still go in
 The site gained `https://ksamods.gg/api/app/v1/` for these (ksamods.gg repo, `routes/desktop-api.php`), signed in with the share sign-in's token.
 
 ### M18 — Ratings
-- [ ] Each mod's average rating and count from ksamods.gg, shown in Discover (rows, cards, mod page) beside the downloads; sort by rating. Rate a mod 1 to 5 with an optional review, change or remove it. CLI `ksamods rate <mod> <1-5> [--review <text>] | --remove`, rating shown in `ksamods show`
+- [x] Each mod's average rating and count from ksamods.gg, shown in Discover (rows, cards, mod page) beside the downloads; sort by rating. Rate a mod 1 to 5 with an optional review, change or remove it. CLI `ksamods rate <mod> <1-5> [--review <text>] | --remove`, rating shown in `ksamods show`
 
 ### M19 — Follows and notifications
-- [ ] Follow a mod from its page (`ksamods follow <mod>`, `ksamods unfollow <mod>`, `ksamods follows`). The site's notifications (new releases of followed mods, replies) in the app: a count in the sidebar and a list that opens each one on the site; mark all read. CLI `ksamods notifications [--read]`
+- [x] Follow a mod from its page (`ksamods follow <mod>`, `ksamods unfollow <mod>`, `ksamods follows`). The site's notifications (new releases of followed mods, replies) in the app: a count in the sidebar and a list that opens each one on the site; mark all read. CLI `ksamods notifications [--read]`
 
 ### M20 — Instance sync
-- [ ] Keep an instance on your ksamods.gg account: its mods with versions and on/off, profiles, loader and `settings.toml` (owner: game settings too). Get it on another PC as a new instance, which downloads the mods. CLI `ksamods sync list | push [-i] | pull <name> [--as <name>] | delete <name>`, then in the instance's menu and the new instance dialog
+- [x] Keep an instance on your ksamods.gg account: its mods with versions and on/off, profiles, loader and `settings.toml` (owner: game settings too). Get it on another PC as a new instance, which downloads the mods. CLI `ksamods sync list | push [-i] | pull <name> [--as <name>] | delete <name>`, then in the instance's menu and the new instance dialog
 
 ### M21 — Publish packs
-- [ ] Publish an instance's enabled mods as a pack, or the next version of your pack, with the same form as the site (id, version, name, authors, abstract, description, changelog, license, tags, forum thread, repository, game min, icon) inside the app (owner: full form in the app). The site opens the pull request under your GitHub account. CLI `ksamods pack publish [-i] --id ... --version ...`
+- [x] Publish an instance's enabled mods as a pack, or the next version of your pack, with the same form as the site (id, version, name, authors, abstract, description, changelog, license, tags, forum thread, repository, game min, icon) inside the app (owner: full form in the app). The site opens the pull request under your GitHub account. CLI `ksamods pack publish [-i] --id ... --version ...`
 
 ### M22 — Mod crash hints
-- [ ] A new setting, off by default: "Send mod crash hints". When a launch fails and the app blames a mod, send that mod's id and version, the game version and the other enabled mods (`id@version`), no account. Mod managers see them on the site's My mods page. CLI `ksamods settings set crash-hints on|off`
+- [x] A new setting, off by default: "Send mod crash hints". When a launch fails and the app blames a mod, send that mod's id and version, the game version and the other enabled mods (`id@version`), no account. Mod managers see them on the site's My mods page. CLI `ksamods settings set crash-hints on|off`
 
 ### Later / maybe
 - Nothing yet.
