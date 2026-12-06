@@ -226,8 +226,11 @@ The owner's 16 mockups set the look and add features. New operations still go in
 - [ ] Settings: sectioned cards, "Move..." for the library (takes instances and backups along), a segmented theme switch
 - [ ] First run: a three-step wizard (find the game, bring in your mods, pick a starting point)
 
+### M10 — Game settings presets (owner's pick, 2026-12-06)
+- [ ] Save an instance's `settings.toml` (graphics, controls, sound) as a named preset in `<library>/presets/`, apply it to any instance (its old file kept as `settings.toml.ksamods-backup`, refused while the game runs from it), list and delete presets. CLI `ksamods preset list | save | apply | delete`, then a "Settings presets" row in the Launch options tab
+
 ### Later / maybe
-- Game settings presets; screenshot gallery; 3D vehicle preview; translations beyond English (the strings are ready from M0).
+- Screenshot gallery; 3D vehicle preview; translations beyond English (the strings are ready from M0).
  
 ## Open questions
  

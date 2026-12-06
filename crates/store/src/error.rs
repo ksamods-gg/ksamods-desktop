@@ -34,6 +34,10 @@ pub enum Error {
     NoUserData { save: bool, name: String },
     #[error("a save or vehicle named {0} already exists")]
     UserDataExists(String),
+    #[error("no settings preset named {0}")]
+    NoPreset(String),
+    #[error("a settings preset named {0} already exists")]
+    PresetExists(String),
     #[error("{library} is inside the game's own profile folder {profile}")]
     InsideSharedProfile { library: PathBuf, profile: PathBuf },
     #[error("{path} is there already and ksamods didn't put it there")]

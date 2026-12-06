@@ -12,6 +12,7 @@ mod instance_cmds;
 mod launch_cmds;
 mod mod_cmds;
 mod pack_cmds;
+mod preset_cmds;
 mod self_cmds;
 mod setup;
 mod share_cmds;
@@ -79,6 +80,11 @@ enum Command {
     Vehicles {
         #[command(subcommand)]
         action: UserDataAction,
+    },
+    #[command(about = t!("cli.preset").to_string())]
+    Preset {
+        #[command(subcommand)]
+        action: PresetAction,
     },
     #[command(about = t!("cli.share").to_string())]
     Share {
@@ -297,6 +303,28 @@ pub struct ShareArgs {
 }
 
 #[derive(Subcommand)]
+enum PresetAction {
+    #[command(about = t!("cli.preset_list").to_string())]
+    List,
+    #[command(about = t!("cli.preset_save").to_string())]
+    Save {
+        name: String,
+        #[arg(long, help = t!("cli.preset_replace").to_string())]
+        replace: bool,
+        #[command(flatten)]
+        target: Target,
+    },
+    #[command(about = t!("cli.preset_apply").to_string())]
+    Apply {
+        name: String,
+        #[command(flatten)]
+        target: Target,
+    },
+    #[command(about = t!("cli.preset_delete").to_string())]
+    Delete { name: String },
+}
+
+#[derive(Subcommand)]
 enum ShareAction {
     #[command(about = t!("cli.share_login").to_string())]
     Login,
@@ -441,6 +469,18 @@ fn main() -> ExitCode {
         }
         Command::Saves { action } => user_data_cmds::run(Kind::Save, action, cli.offline),
         Command::Vehicles { action } => user_data_cmds::run(Kind::Vehicle, action, cli.offline),
+        Command::Preset { action } => match action {
+            PresetAction::List => preset_cmds::list(),
+            PresetAction::Save {
+                name,
+                replace,
+                target,
+            } => preset_cmds::save(target.instance.as_deref(), &name, replace),
+            PresetAction::Apply { name, target } => {
+                preset_cmds::apply(target.instance.as_deref(), &name)
+            }
+            PresetAction::Delete { name } => preset_cmds::delete(&name),
+        },
         Command::Share { action } => match action {
             ShareAction::Login => share_cmds::login(),
             ShareAction::Logout => share_cmds::logout(),

@@ -74,6 +74,11 @@ impl Library {
         self.root.join("backups").join(instance)
     }
 
+    /// Saved game settings; see [`crate::presets`].
+    pub fn presets_dir(&self) -> PathBuf {
+        self.root.join("presets")
+    }
+
     /// The shared mod store; see [`mod_store`].
     pub fn store_dir(&self) -> PathBuf {
         self.root.join("store")

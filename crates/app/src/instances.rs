@@ -189,6 +189,9 @@ pub struct Instances {
     /// What the rename dialog renames, and why its name isn't accepted.
     renaming: Option<(Kind, String)>,
     rename_error: Option<String>,
+    /// The game settings presets (M10), and the name for a new one.
+    presets: Vec<String>,
+    preset_name: Entity<InputState>,
     filter: Entity<InputState>,
     new_name: Entity<InputState>,
     args: Entity<InputState>,
@@ -215,6 +218,7 @@ impl Instances {
         let log_search = input("instances.search_log", window, cx);
         let args = input("instances.args_placeholder", window, cx);
         let rename = cx.new(|cx| InputState::new(window, cx));
+        let preset_name = input("instances.preset_placeholder", window, cx);
         let subscriptions = vec![
             // Anything a task changed may show here.
             cx.subscribe(&tasks, |this, _, _: &Finished, cx| this.reload(cx)),
@@ -275,6 +279,8 @@ impl Instances {
             rename,
             renaming: None,
             rename_error: None,
+            presets: Vec::new(),
+            preset_name,
             filter,
             new_name,
             args,
@@ -310,15 +316,17 @@ impl Instances {
                     .iter()
                     .map(|i| (i.name.clone(), adopt::unmanaged(i)))
                     .collect();
-                (listed, unmanaged)
+                let presets = ksamods_ops::presets::list().unwrap_or_default();
+                (listed, unmanaged, presets)
             })
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok((listed, unmanaged)) => {
+                    Ok((listed, unmanaged, presets)) => {
                         this.unmanaged = unmanaged;
+                        this.presets = presets;
                         let still_there = this
                             .selected
                             .as_ref()
@@ -760,6 +768,37 @@ impl Instances {
         });
         self.new_name
             .update(cx, |input, cx| input.focus(window, cx));
+    }
+
+    /// Asks for a name, then saves the instance's settings as a preset; a
+    /// preset of that name is replaced, as the dialog says.
+    fn ask_save_preset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(instance) = self.selected.clone() else {
+            return;
+        };
+        let input = self.preset_name.clone();
+        let tasks = self.tasks.clone();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (input2, tasks, instance) = (input.clone(), tasks.clone(), instance.clone());
+            alert
+                .title(t!("instances.preset_save_title", name = instance).to_string())
+                .description(t!("instances.preset_save_hint").to_string())
+                .child(Input::new(&input))
+                .confirm()
+                .ok_text(t!("instances.preset_save_ok").to_string())
+                .on_ok(move |_, _, cx| {
+                    let name = input2.read(cx).value().trim().to_string();
+                    if name.is_empty() {
+                        return false;
+                    }
+                    actions::save_preset(&tasks, instance.clone(), name, cx);
+                    true
+                })
+        });
+        self.preset_name.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+            input.focus(window, cx);
+        });
     }
 
     /// Copying writes the game's own profile, so it asks first.
@@ -2426,16 +2465,66 @@ impl Instances {
                     ),
             );
 
-        let game_settings = card(cx).child(card_row(
-            t!("instances.copy_settings", name = inst.name).to_string(),
-            Some(t!("instances.copy_settings_hint").to_string().into()),
-            Button::new("copy-settings")
-                .label(t!("instances.copy_settings_button").to_string())
+        let preset_menu = |id: &'static str, label: String, apply: bool| {
+            let (tasks, instance, presets) =
+                (self.tasks.clone(), inst.name.clone(), self.presets.clone());
+            Button::new(id)
                 .outline()
-                .on_click(cx.listener(|this, _, window, cx| this.ask_copy_settings(window, cx))),
-            true,
-            cx,
-        ));
+                .label(label)
+                .dropdown_caret(true)
+                .disabled(self.presets.is_empty() || (apply && changing))
+                .dropdown_menu(move |menu, _, _| {
+                    presets.iter().fold(menu, |menu, name| {
+                        let (tasks, instance, name) =
+                            (tasks.clone(), instance.clone(), name.clone());
+                        menu.item(PopupMenuItem::new(name.clone()).on_click(move |_, _, cx| {
+                            if apply {
+                                actions::apply_preset(&tasks, instance.clone(), name.clone(), cx)
+                            } else {
+                                actions::delete_preset(&tasks, name.clone(), cx)
+                            }
+                        }))
+                    })
+                })
+        };
+        let presets_controls = h_flex()
+            .gap_2()
+            .child(preset_menu(
+                "apply-preset",
+                t!("instances.preset_apply").to_string(),
+                true,
+            ))
+            .child(
+                Button::new("save-preset")
+                    .label(t!("instances.preset_save").to_string())
+                    .outline()
+                    .on_click(cx.listener(|this, _, window, cx| this.ask_save_preset(window, cx))),
+            )
+            .child(preset_menu(
+                "delete-preset",
+                t!("instances.preset_delete").to_string(),
+                false,
+            ));
+        let game_settings = card(cx)
+            .child(card_row(
+                t!("instances.copy_settings", name = inst.name).to_string(),
+                Some(t!("instances.copy_settings_hint").to_string().into()),
+                Button::new("copy-settings")
+                    .label(t!("instances.copy_settings_button").to_string())
+                    .outline()
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.ask_copy_settings(window, cx)),
+                    ),
+                true,
+                cx,
+            ))
+            .child(card_row(
+                t!("instances.presets").to_string(),
+                Some(t!("instances.presets_hint").to_string().into()),
+                presets_controls,
+                false,
+                cx,
+            ));
 
         let name = inst.name.clone();
         let manage = card(cx)

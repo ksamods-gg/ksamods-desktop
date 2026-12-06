@@ -10,7 +10,7 @@ use ksamods_ops::ksamods_index::{MAX_AGE, Policy};
 use ksamods_ops::ksamods_store::backup::Backup;
 use ksamods_ops::ksamods_store::mod_list::ModList;
 use ksamods_ops::mods::{self, Flag, Target};
-use ksamods_ops::{OnEvent, env, instances, launch, packs, shared, text, user_data};
+use ksamods_ops::{OnEvent, env, instances, launch, packs, presets, shared, text, user_data};
 use rust_i18n::t;
 
 use crate::tasks::{Say, Tasks, events};
@@ -352,6 +352,56 @@ pub fn copy_settings(tasks: &Entity<Tasks>, instance: String, cx: &mut App) {
                     path = to.display()
                 )
                 .to_string())
+            },
+            cx,
+        )
+    });
+}
+
+/// Saves the instance's game settings as preset `name`, replacing one of
+/// that name (M10).
+pub fn save_preset(tasks: &Entity<Tasks>, instance: String, name: String, cx: &mut App) {
+    let title = t!("tasks.save_preset", name = name).to_string();
+    tasks.update(cx, |tasks, cx| {
+        tasks.run(
+            title,
+            String::new(),
+            true,
+            move |_| {
+                let instance = presets::save(Some(&instance), &name, true).map_err(err)?;
+                Ok(t!("preset.saved", name = name, instance = instance).to_string())
+            },
+            cx,
+        )
+    });
+}
+
+pub fn apply_preset(tasks: &Entity<Tasks>, instance: String, name: String, cx: &mut App) {
+    let title = t!("tasks.apply_preset", name = name, instance = instance).to_string();
+    tasks.update(cx, |tasks, cx| {
+        tasks.run(
+            title,
+            String::new(),
+            true,
+            move |_| {
+                let instance = presets::apply(Some(&instance), &name).map_err(err)?;
+                Ok(t!("preset.applied", name = name, instance = instance).to_string())
+            },
+            cx,
+        )
+    });
+}
+
+pub fn delete_preset(tasks: &Entity<Tasks>, name: String, cx: &mut App) {
+    let title = t!("tasks.delete_preset", name = name).to_string();
+    tasks.update(cx, |tasks, cx| {
+        tasks.run(
+            title,
+            String::new(),
+            true,
+            move |_| {
+                presets::delete(&name).map_err(err)?;
+                Ok(t!("preset.deleted", name = name).to_string())
             },
             cx,
         )
