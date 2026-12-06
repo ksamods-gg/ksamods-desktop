@@ -632,6 +632,26 @@ impl Instances {
             .update(cx, |input, cx| input.focus(window, cx));
     }
 
+    /// Copying writes the game's own profile, so it asks first.
+    fn ask_copy_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.selected().map(|i| i.name.clone()) else {
+            return;
+        };
+        let tasks = self.tasks.clone();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (tasks, name2) = (tasks.clone(), name.clone());
+            alert
+                .title(t!("instances.copy_settings", name = name).to_string())
+                .description(t!("instances.copy_settings_warning").to_string())
+                .confirm()
+                .ok_text(t!("instances.copy_settings_ok").to_string())
+                .on_ok(move |_, _, cx| {
+                    actions::copy_settings(&tasks, name2.clone(), cx);
+                    true
+                })
+        });
+    }
+
     fn ask_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(inst) = self.selected().cloned() else {
             return;
@@ -2131,6 +2151,17 @@ impl Instances {
                     ),
             );
 
+        let game_settings = card(cx).child(card_row(
+            t!("instances.copy_settings", name = inst.name).to_string(),
+            Some(t!("instances.copy_settings_hint").to_string().into()),
+            Button::new("copy-settings")
+                .label(t!("instances.copy_settings_button").to_string())
+                .outline()
+                .on_click(cx.listener(|this, _, window, cx| this.ask_copy_settings(window, cx))),
+            true,
+            cx,
+        ));
+
         let name = inst.name.clone();
         let manage = card(cx)
             .child(card_row(
@@ -2172,6 +2203,15 @@ impl Instances {
         v_flex()
             .gap_6()
             .child(launch)
+            .child(
+                v_flex()
+                    .gap_2()
+                    .child(section_label(
+                        t!("instances.section_game_settings").to_string(),
+                        cx,
+                    ))
+                    .child(game_settings),
+            )
             .child(
                 v_flex()
                     .gap_2()

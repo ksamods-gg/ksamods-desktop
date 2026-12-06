@@ -37,6 +37,8 @@ pub enum Error {
     NoGame,
     #[error("the game's profile folder doesn't exist")]
     NoProfile,
+    #[error("{0} has no settings.toml")]
+    NoSettings(String),
     #[error("no backup {0}")]
     NoBackup(String),
     /// Some downloads or unpacks failed; nothing was installed.

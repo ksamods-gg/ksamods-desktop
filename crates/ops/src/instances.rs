@@ -81,6 +81,43 @@ pub fn duplicate(from: &str, to: &str) -> Result<(Instance, Vec<String>), Error>
     Ok(library.duplicate(&lock, from, to)?)
 }
 
+/// The game settings file an instance and the game's profile both keep:
+/// graphics, controls and sound.
+pub const SETTINGS_FILE: &str = "settings.toml";
+
+/// Copies instance `name`'s settings to the game's own profile, the one
+/// place ksamods writes there. The game's old file is kept next to it as
+/// `settings.toml.ksamods-backup`. Returns the file written.
+pub fn copy_settings_to_game(name: &str) -> Result<std::path::PathBuf, Error> {
+    let (settings, _) = env::load_settings()?;
+    let instance = env::library(&settings)?.instance(name)?;
+    let from = instance.dir.join(SETTINGS_FILE);
+    if !from.is_file() {
+        return Err(Error::NoSettings(instance.name));
+    }
+    let profile = ksamods_game::shared_profile_dir()
+        .filter(|p| p.is_dir())
+        .ok_or(Error::NoProfile)?;
+    copy_settings(&from, &profile)
+}
+
+fn copy_settings(
+    from: &std::path::Path,
+    profile: &std::path::Path,
+) -> Result<std::path::PathBuf, Error> {
+    let io = |path: &std::path::Path| {
+        let path = path.to_path_buf();
+        move |source| Error::Store(ksamods_store::Error::Io { path, source })
+    };
+    let to = profile.join(SETTINGS_FILE);
+    if to.is_file() {
+        let backup = profile.join(format!("{SETTINGS_FILE}.ksamods-backup"));
+        std::fs::copy(&to, &backup).map_err(io(&backup))?;
+    }
+    std::fs::copy(from, &to).map_err(io(&to))?;
+    Ok(to)
+}
+
 /// Deletes an instance and its backups. Returns it, and whether it was the
 /// active one (then none is).
 pub fn delete(name: &str) -> Result<(Instance, bool), Error> {
@@ -97,4 +134,24 @@ pub fn delete(name: &str) -> Result<(Instance, bool), Error> {
         settings.save(&path)?;
     }
     Ok((instance, was_active))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copy_settings_keeps_the_old_file() {
+        let dir = std::env::temp_dir().join(format!("ksamods-settings-{}", std::process::id()));
+        let (inst, profile) = (dir.join("i"), dir.join("p"));
+        std::fs::create_dir_all(&inst).unwrap();
+        std::fs::create_dir_all(&profile).unwrap();
+        std::fs::write(inst.join(SETTINGS_FILE), "new").unwrap();
+        std::fs::write(profile.join(SETTINGS_FILE), "old").unwrap();
+        let to = copy_settings(&inst.join(SETTINGS_FILE), &profile).unwrap();
+        assert_eq!(std::fs::read_to_string(to).unwrap(), "new");
+        let kept = profile.join("settings.toml.ksamods-backup");
+        assert_eq!(std::fs::read_to_string(kept).unwrap(), "old");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

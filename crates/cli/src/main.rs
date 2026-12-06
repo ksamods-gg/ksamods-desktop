@@ -289,6 +289,8 @@ enum InstanceAction {
     },
     #[command(about = t!("cli.instance_duplicate").to_string())]
     Duplicate { from: String, to: String },
+    #[command(about = t!("cli.instance_copy_settings").to_string())]
+    CopySettings { name: String },
     #[command(about = t!("cli.instance_activate").to_string())]
     Activate { name: String },
     #[command(about = t!("cli.instance_loader").to_string())]
@@ -364,6 +366,7 @@ fn main() -> ExitCode {
             InstanceAction::Rename { from, to } => instance_cmds::rename(&from, &to),
             InstanceAction::Delete { name, yes } => instance_cmds::delete(&name, yes),
             InstanceAction::Duplicate { from, to } => instance_cmds::duplicate(&from, &to),
+            InstanceAction::CopySettings { name } => instance_cmds::copy_settings(&name),
             InstanceAction::Activate { name } => instance_cmds::activate(&name),
             InstanceAction::Loader { name, pin } => launch_cmds::set_loader(&name, pin.as_deref()),
             InstanceAction::Args { name, args } => launch_cmds::set_args(&name, &args),

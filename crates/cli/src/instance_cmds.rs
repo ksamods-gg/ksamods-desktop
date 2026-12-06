@@ -141,6 +141,15 @@ pub fn delete(name: &str, yes: bool) -> Result<(), Reported> {
     Ok(())
 }
 
+pub fn copy_settings(name: &str) -> Result<(), Reported> {
+    let to = ksamods_ops::instances::copy_settings_to_game(name).map_err(setup::ops_failed)?;
+    println!(
+        "{}",
+        t!("instance.settings_copied", name = name, path = to.display())
+    );
+    Ok(())
+}
+
 pub fn duplicate(from: &str, to: &str) -> Result<(), Reported> {
     let (copy, missing) = ksamods_ops::instances::duplicate(from, to).map_err(setup::ops_failed)?;
     println!(

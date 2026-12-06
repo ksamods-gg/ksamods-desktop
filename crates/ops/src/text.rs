@@ -100,6 +100,7 @@ pub fn error(error: &Error) -> String {
         Error::NotInstalled(id) => t!("plan.b_not_installed", id = id).to_string(),
         Error::NoGame => t!("launch.no_game").to_string(),
         Error::NoProfile => t!("instance.no_profile").to_string(),
+        Error::NoSettings(name) => t!("instance.no_settings", name = name).to_string(),
         Error::NoBackup(name) => t!("backup.none_named", name = name).to_string(),
         Error::Fetch(failures) => {
             let mut lines: Vec<String> = failures

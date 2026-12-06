@@ -336,6 +336,28 @@ pub fn play_without(
 }
 
 /// Copies `instance` to a free name ("MP copy", "MP copy 2"…).
+/// Copies the instance's settings to the game without mods.
+pub fn copy_settings(tasks: &Entity<Tasks>, instance: String, cx: &mut App) {
+    let title = t!("tasks.copy_settings", name = instance).to_string();
+    tasks.update(cx, |tasks, cx| {
+        tasks.run(
+            title,
+            String::new(),
+            true,
+            move |_| {
+                let to = instances::copy_settings_to_game(&instance).map_err(err)?;
+                Ok(t!(
+                    "instance.settings_copied",
+                    name = instance,
+                    path = to.display()
+                )
+                .to_string())
+            },
+            cx,
+        )
+    });
+}
+
 pub fn duplicate(tasks: &Entity<Tasks>, instance: String, cx: &mut App) {
     let title = t!("tasks.duplicate", name = instance).to_string();
     tasks.update(cx, |tasks, cx| {

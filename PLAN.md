@@ -142,7 +142,7 @@ M1 status (2026-12-05), ticked by the owner:
 - [x] Detect the game install the way Borea does (`Borea.Storage/Game/*InstallCandidateSource.cs`): on Windows, the registry uninstall keys of the game's installer and of the Ahwoo client (HKCU and HKLM, 64- and 32-bit views); on Linux, the Ahwoo manifest under `~/.config/Ahwoo/Manifests/`; also the game folder a found loader is configured with. Fall back to `settings set game <dir>`
 - [x] Read the installed game build
 - [x] `instance create | list | rename | delete | activate`
-- [x] Never touch the game's own profile in Documents/My Games
+- [x] Never touch the game's own profile in Documents/My Games (one exception the owner asked for: copying an instance's settings there, M9)
 
 M2 status (2026-12-05), ticked by the owner:
 - Detection finds both installs on this machine (Ahwoo 2026.11.25.5949, installer 2026.10.13.5602), newest first. The build comes from KSA.dll's FileVersion. Linux detection is written but untested.
@@ -221,8 +221,7 @@ The owner's 16 mockups set the look and add features. New operations still go in
 - [ ] Log tab: level filter chips with counts, search, follow, copy, open file, reload
 - [ ] Backups tab: a table (what it contains, size, open folder); backups kept by age (a setting, default 30 days) instead of by count
 - [ ] Launch options tab: loader choice, launch arguments, duplicate, export, delete
-- [ ] Keep a game build per instance (moved here from Later)
-- [ ] Copy an instance's game settings to the game without mods (writes the game's own profile; needs the owner's OK, see Open questions)
+- [ ] Copy an instance's game settings to the game without mods: only `settings.toml`, the game's old one kept as `settings.toml.ksamods-backup`, after a confirm (the one write to the game's own profile; owner OK'd 2026-12-06)
 - [ ] Tasks: grouped by day, expandable rows with the instance and time, "Clear finished", an empty state; toasts with Play and Undo
 - [ ] Settings: sectioned cards, "Move..." for the library (takes instances and backups along), a segmented theme switch
 - [ ] First run: a three-step wizard (find the game, bring in your mods, pick a starting point)
