@@ -404,25 +404,22 @@ impl Shell {
         // Signed in to ksamods.gg: its notifications, with the unread count.
         let unread = site::get(cx).unread();
         let notifications = ksamods_ops::share::signed_in().then(|| {
-            SidebarMenu::new().child(
-                SidebarMenuItem::new(t!("site.notifications").to_string())
-                    .icon(IconName::Bell)
-                    .when(unread > 0, |item| {
-                        item.suffix(move |_, cx| {
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().primary)
-                                .child(unread.to_string())
-                        })
+            SidebarMenuItem::new(t!("site.notifications").to_string())
+                .icon(IconName::Bell)
+                .when(unread > 0, |item| {
+                    item.suffix(move |_, cx| {
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().primary)
+                            .child(unread.to_string())
                     })
-                    .on_click(|_, window, cx| site::show_notifications(window, cx)),
-            )
+                })
+                .on_click(|_, window, cx| site::show_notifications(window, cx))
         });
         Sidebar::new("nav")
             .collapsible(false)
             .header(self.playing_card(cx))
-            .child(SidebarMenu::new().children(items))
-            .children(notifications)
+            .child(SidebarMenu::new().children(items).children(notifications))
             .footer(
                 h_flex()
                     .w_full()

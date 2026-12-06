@@ -2828,24 +2828,39 @@ impl Instances {
         let theme = cx.theme().clone();
         let pin = inst.file.loader.clone();
         let index = self.updates().map(|u| u.index.clone());
-        // The pinned loader's releases, newest first, to pin another one.
-        let versions: Vec<String> = pin
+        // Every loader in the index with its newest releases, to pin one.
+        let loaders: Vec<(String, Vec<String>)> = index
             .as_ref()
-            .and_then(|p| index.as_ref()?.listing(&p.id).cloned())
-            .map(|l| {
-                let mut v: Vec<_> = l
-                    .releases
+            .map(|index| {
+                index
+                    .listings
                     .iter()
-                    .filter(|r| !r.yanked)
-                    .filter_map(|r| {
-                        Some((
-                            ksamods_ops::ksamods_core::semver::Version::parse(&r.version).ok()?,
-                            r.version.clone(),
-                        ))
+                    .filter(|l| {
+                        l.authored.as_ref().is_some_and(|a| {
+                            a.content_type
+                                == ksamods_ops::ksamods_core::model::ContentType::ModLoader
+                        })
                     })
-                    .collect();
-                v.sort_by(|a, b| b.0.cmp(&a.0));
-                v.into_iter().map(|(_, s)| s).take(10).collect()
+                    .map(|l| {
+                        let mut v: Vec<_> = l
+                            .releases
+                            .iter()
+                            .filter(|r| !r.yanked)
+                            .filter_map(|r| {
+                                Some((
+                                    ksamods_ops::ksamods_core::semver::Version::parse(&r.version)
+                                        .ok()?,
+                                    r.version.clone(),
+                                ))
+                            })
+                            .collect();
+                        v.sort_by(|a, b| b.0.cmp(&a.0));
+                        (
+                            l.id.clone(),
+                            v.into_iter().map(|(_, s)| s).take(10).collect(),
+                        )
+                    })
+                    .collect()
             })
             .unwrap_or_default();
         let loader_label = match &pin {
@@ -2875,15 +2890,22 @@ impl Instances {
                         .checked(pin.is_none())
                         .on_click(set(None)),
                 );
-                let id = pin.as_ref().map(|p| p.id.clone()).unwrap_or_default();
-                versions.iter().fold(menu, |menu, v| {
-                    let on = pin.as_ref().is_some_and(|p| &p.version == v);
-                    menu.item(
-                        PopupMenuItem::new(format!("{id} {v}"))
-                            .checked(on)
-                            .on_click(set(Some((id.clone(), v.clone())))),
-                    )
-                })
+                loaders
+                    .iter()
+                    .fold(menu.scrollable(true), |menu, (id, versions)| {
+                        versions
+                            .iter()
+                            .fold(menu.separator().label(id.clone()), |menu, v| {
+                                let on = pin.as_ref().is_some_and(|p| {
+                                    p.id.eq_ignore_ascii_case(id) && &p.version == v
+                                });
+                                menu.item(
+                                    PopupMenuItem::new(format!("{id} {v}"))
+                                        .checked(on)
+                                        .on_click(set(Some((id.clone(), v.clone())))),
+                                )
+                            })
+                    })
             });
 
         let launch = card(cx)
