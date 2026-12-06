@@ -179,6 +179,7 @@ impl Shell {
             l.instances.iter().find(|i| &i.name == name)
         });
         let card = v_flex()
+            .w_full()
             .gap_2()
             .p_3()
             .rounded_lg()
