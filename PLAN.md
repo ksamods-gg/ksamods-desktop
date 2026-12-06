@@ -107,7 +107,7 @@ Store linking follows Borea's behaviour (see `Borea.Storage/Files/DirectoryLinke
  
 ### M0 — Skeleton
 - [x] `git init`, `LICENSE` (PolyForm Noncommercial 1.0.0 with a `Required Notice: Copyright <owner>` line)
-- [ ] Workspace with `rust-version = "1.89"` (needed for `File::try_lock`), CI (fmt, clippy `-D warnings`, test on Windows + Linux). The repo is local only for now; CI waits until it's pushed. **Status:** the workspace and the CI file are done; CI hasn't run yet
+- [x] Workspace with `rust-version = "1.89"` (needed for `File::try_lock`), CI (fmt, clippy `-D warnings`, test on Windows + Linux). **Status:** done; CI runs on every push
 - [x] Vendor the RFCs: `git subtree add --prefix docs/content-manager-design https://github.com/KSAModding/content-manager-design main --squash` (the RFCs end up in `docs/content-manager-design/rfcs/`). Update with `git subtree pull`, same arguments
 - [x] `tracing` + `tracing-appender`: one log file per day in `<config>/logs/`, keep 7 days. A panic hook writes the panic and backtrace to the log, then shows the crash and the log location, with an "Open log folder" button
 - [ ] `crates/app` with `gpui-kit` pinned; window opens and closes cleanly on Windows and Linux. **Status:** done on Windows; Linux untested
@@ -282,9 +282,9 @@ The site gained `https://ksamods.gg/api/app/v1/` for these (ksamods.gg repo, `ro
 ## Open questions
  
 - [x] Which mod loaders to support at launch, and how each one is told which data dir to use. **Answer:** every `mod-loader` listing in the index whose `[provides]` says how to install and start it and how to pass the instance (flag or variable). Today that's **StarMap** and **Oxidizer**; ones added later work without a new release. The enabled mods' `loader` bounds pick the loader, else the instance's pin, else the one most mods use; an instance whose mods need two different loaders can't launch. Any loader can be pinned from the instance's loader menu or `ksamods instance loader`
-- [ ] Privacy note covering crash reports and analytics (what is sent, where it goes, how to turn it off)
+- [x] Privacy note covering crash reports and analytics (what is sent, where it goes, how to turn it off). **Answer:** [ksamods.gg/privacy](https://ksamods.gg/privacy) covers crash reports, usage stats and mod crash hints; all three are off until turned on during setup or in Settings
 - [ ] Whether GPUI Kit is stable enough on Windows and Linux. The M0 spikes answer this; if they fail, rethink the UI before M5
-- [ ] Which GPUI Kit components cover Discover (grid of cards), mod page (Markdown description) and log viewer. Check the kit's component gallery
+- [x] Which GPUI Kit components cover Discover (grid of cards), mod page (Markdown description) and log viewer. **Answer:** the kit's own components cover all three; Discover, the mod page and the Log tab are built with them
 
 ## Decisions
 
