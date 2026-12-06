@@ -273,12 +273,15 @@ The site gained `https://ksamods.gg/api/app/v1/` for these (ksamods.gg repo, `ro
 ### M22 — Mod crash hints
 - [x] A new setting, off by default: "Send mod crash hints". When a launch fails and the app blames a mod, send that mod's id and version, the game version and the other enabled mods (`id@version`), no account. Mod managers see them on the site's My mods page. CLI `ksamods settings set crash-hints on|off`
 
+### Release 1.1
+- [x] After M18 to M22: 1.1.0 with a CHANGELOG entry covering M18 to M22; 1.1.1 and 1.1.2 for the Windows app icon, every mod loader in the loader menu, the sidebar and the window title
+
 ### Later / maybe
 - Nothing yet.
  
 ## Open questions
  
-- [ ] Which mod loaders to support at launch, and how each one is told which data dir to use. **Status:** M4 supports any loader whose listing fills in `[provides]`; both do today. The index lists two `mod-loader` listings: **StarMap** (used by 47 mods) and **Oxidizer** (1 mod; runs Rust and Rhai mods). Borea only knows StarMap (`Borea.Core/ModLoaders/LoaderProfiles.cs`). Owner is checking.
+- [x] Which mod loaders to support at launch, and how each one is told which data dir to use. **Answer:** every `mod-loader` listing in the index whose `[provides]` says how to install and start it and how to pass the instance (flag or variable). Today that's **StarMap** and **Oxidizer**; ones added later work without a new release. The enabled mods' `loader` bounds pick the loader, else the instance's pin, else the one most mods use; an instance whose mods need two different loaders can't launch. Any loader can be pinned from the instance's loader menu or `ksamods instance loader`
 - [ ] Privacy note covering crash reports and analytics (what is sent, where it goes, how to turn it off)
 - [ ] Whether GPUI Kit is stable enough on Windows and Linux. The M0 spikes answer this; if they fail, rethink the UI before M5
 - [ ] Which GPUI Kit components cover Discover (grid of cards), mod page (Markdown description) and log viewer. Check the kit's component gallery
