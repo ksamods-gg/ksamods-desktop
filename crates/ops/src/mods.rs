@@ -50,7 +50,7 @@ pub fn target(name: Option<&str>, lock: bool, on: OnEvent) -> Result<Target, Err
 }
 
 impl Target {
-    fn installed(&self) -> BTreeMap<String, Installed> {
+    pub(crate) fn installed(&self) -> BTreeMap<String, Installed> {
         self.instance
             .file
             .mods
@@ -246,7 +246,7 @@ impl Target {
         resolve::remove(&self.context(index, &installed), ids)
     }
 
-    fn context<'a>(
+    pub(crate) fn context<'a>(
         &self,
         index: &'a Index,
         installed: &'a BTreeMap<String, Installed>,
@@ -451,6 +451,9 @@ pub enum Unpack<'a> {
     Mod,
     /// The archive root, holding the launch file.
     Loader { launch: &'a str },
+    /// A vehicle's or save's folder (RFC 0085), holding its XML file; the
+    /// release's `install.root` names it.
+    UserData { file: &'a str },
 }
 
 /// Downloads and unpacks one release into `<store>/<id>/<version>-<sha12>`
@@ -466,6 +469,7 @@ pub fn fetch_one(
     let (default_root, required) = match unpack {
         Unpack::Mod => (id, "mod.toml"),
         Unpack::Loader { launch } => ("", launch),
+        Unpack::UserData { file } => ("", file),
     };
     // RFC 0112: this platform's own archive when there is one that's still up.
     let platform = release

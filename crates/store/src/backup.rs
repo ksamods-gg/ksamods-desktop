@@ -114,32 +114,34 @@ fn write_zip(path: &Path, instance_dir: &Path) -> io::Result<()> {
             zip.write_all(&fs::read(file)?)?;
         }
     }
-    fn add(
-        zip: &mut zip::ZipWriter<File>,
-        dir: &Path,
-        name: &str,
-        o: SimpleFileOptions,
-    ) -> io::Result<()> {
-        zip.add_directory(format!("{name}/"), o)?;
-        for entry in fs::read_dir(dir)? {
-            let entry = entry?;
-            let child = format!("{name}/{}", entry.file_name().to_string_lossy());
-            if entry.path().is_dir() {
-                add(zip, &entry.path(), &child, o)?;
-            } else {
-                zip.start_file(child, o)?;
-                io::copy(&mut File::open(entry.path())?, zip)?;
-            }
-        }
-        Ok(())
-    }
     for folder in FOLDERS {
         let dir = on_disk(instance_dir, folder);
         if dir.is_dir() {
-            add(&mut zip, &dir, folder, options)?;
+            add_dir(&mut zip, &dir, folder, options)?;
         }
     }
     zip.finish()?;
+    Ok(())
+}
+
+/// Adds `dir` and everything in it to `zip` as `name/...`.
+pub(crate) fn add_dir(
+    zip: &mut zip::ZipWriter<File>,
+    dir: &Path,
+    name: &str,
+    o: SimpleFileOptions,
+) -> io::Result<()> {
+    zip.add_directory(format!("{name}/"), o)?;
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let child = format!("{name}/{}", entry.file_name().to_string_lossy());
+        if entry.path().is_dir() {
+            add_dir(zip, &entry.path(), &child, o)?;
+        } else {
+            zip.start_file(child, o)?;
+            io::copy(&mut File::open(entry.path())?, zip)?;
+        }
+    }
     Ok(())
 }
 

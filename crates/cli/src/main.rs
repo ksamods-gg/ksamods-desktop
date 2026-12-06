@@ -14,6 +14,7 @@ mod mod_cmds;
 mod pack_cmds;
 mod self_cmds;
 mod setup;
+mod share_cmds;
 mod user_data_cmds;
 
 rust_i18n::i18n!("../../locales", fallback = "en");
@@ -78,6 +79,11 @@ enum Command {
     Vehicles {
         #[command(subcommand)]
         action: UserDataAction,
+    },
+    #[command(about = t!("cli.share").to_string())]
+    Share {
+        #[command(subcommand)]
+        action: ShareAction,
     },
     #[command(about = t!("cli.backup").to_string())]
     Backup {
@@ -242,6 +248,62 @@ enum UserDataAction {
         #[command(flatten)]
         target: Target,
     },
+    #[command(about = t!("cli.user_data_find").to_string())]
+    Find {
+        #[arg(help = t!("cli.search_query").to_string())]
+        query: Vec<String>,
+    },
+    #[command(about = t!("cli.user_data_install").to_string())]
+    Install {
+        #[arg(help = t!("cli.user_data_id").to_string())]
+        id: String,
+        #[arg(long, help = t!("cli.user_data_version").to_string())]
+        version: Option<String>,
+        #[arg(long = "as", help = t!("cli.user_data_as").to_string())]
+        as_name: Option<String>,
+        #[command(flatten)]
+        target: Target,
+    },
+    #[command(about = t!("cli.user_data_share").to_string())]
+    Share(ShareArgs),
+}
+
+#[derive(clap::Args)]
+pub struct ShareArgs {
+    #[arg(help = t!("cli.user_data_name").to_string())]
+    name: String,
+    #[arg(long, help = t!("cli.share_listing").to_string())]
+    listing: Option<String>,
+    #[arg(long, help = t!("cli.share_id").to_string())]
+    id: Option<String>,
+    #[arg(long = "abstract", help = t!("cli.share_abstract").to_string())]
+    summary: Option<String>,
+    #[arg(long, help = t!("cli.share_license").to_string())]
+    license: Option<String>,
+    #[arg(long = "author", help = t!("cli.share_author").to_string())]
+    authors: Vec<String>,
+    #[arg(long, help = t!("cli.share_description").to_string())]
+    description: Option<String>,
+    #[arg(long = "tag", help = t!("cli.share_tag").to_string())]
+    tags: Vec<String>,
+    #[arg(long, help = t!("cli.share_version").to_string())]
+    version: Option<String>,
+    #[arg(long, help = t!("cli.share_without").to_string())]
+    without: Vec<String>,
+    #[arg(long, help = t!("cli.dry_run").to_string())]
+    dry_run: bool,
+    #[command(flatten)]
+    target: Target,
+}
+
+#[derive(Subcommand)]
+enum ShareAction {
+    #[command(about = t!("cli.share_login").to_string())]
+    Login,
+    #[command(about = t!("cli.share_logout").to_string())]
+    Logout,
+    #[command(about = t!("cli.share_status").to_string())]
+    Status,
 }
 
 #[derive(Subcommand)]
@@ -377,8 +439,13 @@ fn main() -> ExitCode {
                 }),
             }
         }
-        Command::Saves { action } => user_data_cmds::run(Kind::Save, action),
-        Command::Vehicles { action } => user_data_cmds::run(Kind::Vehicle, action),
+        Command::Saves { action } => user_data_cmds::run(Kind::Save, action, cli.offline),
+        Command::Vehicles { action } => user_data_cmds::run(Kind::Vehicle, action, cli.offline),
+        Command::Share { action } => match action {
+            ShareAction::Login => share_cmds::login(),
+            ShareAction::Logout => share_cmds::logout(),
+            ShareAction::Status => share_cmds::status(),
+        },
         Command::Backup { action } => match action {
             BackupAction::List { target } => backup_cmds::list(target.instance.as_deref()),
             BackupAction::Create { target } => backup_cmds::create(target.instance.as_deref()),

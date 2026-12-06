@@ -154,6 +154,66 @@ pub fn rename(root: &Path, kind: Kind, from: &str, to: &str) -> Result<Entry, Er
     })
 }
 
+/// Whether `name` is in use: a folder of that name, or a `meta.toml` with
+/// that `name`, both without case (RFC 0085 install step 4).
+pub fn taken(root: &Path, kind: Kind, name: &str) -> bool {
+    let folder = dir(root, kind);
+    fs::read_dir(&folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|e| names::same(&e.file_name().to_string_lossy(), name))
+        || list(root, kind).iter().any(|e| names::same(&e.name, name))
+}
+
+/// Moves an unpacked folder (`staged`, outside `Vehicles` and `saves`) into
+/// place as `name`, writing `name` into its `meta.toml` when it differs.
+/// Checks the name rule, that the name is free, and that the folder has its
+/// `meta.toml` with a `name` and its XML file, so the game lists it.
+pub fn place(staged: &Path, root: &Path, kind: Kind, name: &str) -> Result<Entry, Error> {
+    names::check_user_data(name).map_err(Error::Name)?;
+    if taken(root, kind, name) {
+        return Err(Error::UserDataExists(name.to_string()));
+    }
+    let invalid = |message: &str| Error::Invalid {
+        path: staged.to_path_buf(),
+        message: message.into(),
+    };
+    if !staged.join(kind.file()).is_file() {
+        return Err(invalid(&format!("no {}", kind.file())));
+    }
+    let entry = read(staged).ok_or_else(|| invalid("no meta.toml with a name"))?;
+    if entry.name != name {
+        let meta = staged.join("meta.toml");
+        let text = fs::read_to_string(&meta).map_err(Error::io(&meta))?;
+        let renamed = set_name(&text, name).ok_or_else(|| invalid("no name line"))?;
+        write_atomic(&meta, renamed.as_bytes())?;
+    }
+    let parent = dir(root, kind);
+    fs::create_dir_all(&parent).map_err(Error::io(&parent))?;
+    let dest = parent.join(name);
+    fs::rename(staged, &dest).map_err(Error::io(&dest))?;
+    Ok(Entry {
+        name: name.to_string(),
+        dir: dest,
+        ..entry
+    })
+}
+
+/// Zips `entry` into `dest` with one top-level folder named after its
+/// `name`, as a share host takes it (RFC 0085 sharing step 7).
+pub fn zip(entry: &Entry, dest: &Path) -> Result<(), Error> {
+    let write = || -> std::io::Result<()> {
+        let mut zip = zip::ZipWriter::new(fs::File::create(dest)?);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        crate::backup::add_dir(&mut zip, &entry.dir, &entry.name, options)?;
+        zip.finish()?;
+        Ok(())
+    };
+    write().map_err(Error::io(dest))
+}
+
 /// `text` with its top-level `name = "…"` line replaced, every other line
 /// kept as written (the game's dates have 7 fractional digits, which a TOML
 /// round trip may not keep). The names [`names::check_user_data`] allows
@@ -231,6 +291,23 @@ mod tests {
         // Only the case changes: allowed.
         let e = rename(&root, Kind::Save, "New Save", "new save").unwrap();
         assert_eq!(e.name, "new save");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn place_moves_a_staged_folder_in_and_refuses_a_taken_name() {
+        let root = root("place");
+        make(&root, "stage/Rover", "Rover", "vehicle.xml");
+        make(&root, "Vehicles/rover", "rover", "vehicle.xml");
+        let staged = root.join("stage/Rover");
+        assert!(matches!(
+            place(&staged, &root, Kind::Vehicle, "Rover"),
+            Err(Error::UserDataExists(_))
+        ));
+        let e = place(&staged, &root, Kind::Vehicle, "Rover Two").unwrap();
+        assert_eq!(e.dir, root.join("Vehicles/Rover Two"));
+        assert!(!staged.exists());
+        assert_eq!(find(&root, Kind::Vehicle, "rover two").unwrap().dir, e.dir);
         fs::remove_dir_all(&root).unwrap();
     }
 

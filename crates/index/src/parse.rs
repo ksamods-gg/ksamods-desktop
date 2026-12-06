@@ -15,6 +15,10 @@ struct Raw {
     #[serde(default)]
     packs: Vec<Value>,
     #[serde(default)]
+    vehicles: Vec<Value>,
+    #[serde(default)]
+    saves: Vec<Value>,
+    #[serde(default)]
     game_versions: Option<GameVersions>,
 }
 
@@ -36,10 +40,14 @@ pub fn parse(bytes: &[u8]) -> Result<Index, Error> {
     let mut unreadable = Vec::new();
     let listings = read_each::<Listing>(raw.listings, &mut unreadable);
     let packs = read_each::<Pack>(raw.packs, &mut unreadable);
+    let vehicles = read_each::<Listing>(raw.vehicles, &mut unreadable);
+    let saves = read_each::<Listing>(raw.saves, &mut unreadable);
     Ok(Index {
         sources: raw.sources,
         listings,
         packs,
+        vehicles,
+        saves,
         game_versions: raw.game_versions.map(|g| g.versions).unwrap_or_default(),
         unreadable,
     })

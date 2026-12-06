@@ -10,9 +10,11 @@ use crate::{Error, parse};
 
 const BODY_LIMIT: u64 = 256 * 1024 * 1024;
 
-/// The cached snapshot in one folder: `index.json` and `index.meta.json`.
+/// A cached snapshot in one folder: `<name>.json` and `<name>.meta.json`,
+/// `index` for the main one.
 pub struct Cache {
     dir: PathBuf,
+    name: &'static str,
 }
 
 /// What the cache knows about the copy it holds.
@@ -33,15 +35,24 @@ pub enum Refresh {
 
 impl Cache {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
-        Self { dir: dir.into() }
+        Self::named(dir, "index")
+    }
+
+    /// The cache of another snapshot file in the same folder, such as
+    /// `snapshot-vehicles` (RFC 0094).
+    pub fn named(dir: impl Into<PathBuf>, name: &'static str) -> Self {
+        Self {
+            dir: dir.into(),
+            name,
+        }
     }
 
     fn body_path(&self) -> PathBuf {
-        self.dir.join("index.json")
+        self.dir.join(format!("{}.json", self.name))
     }
 
     fn meta_path(&self) -> PathBuf {
-        self.dir.join("index.meta.json")
+        self.dir.join(format!("{}.meta.json", self.name))
     }
 
     pub fn meta(&self) -> Option<Meta> {

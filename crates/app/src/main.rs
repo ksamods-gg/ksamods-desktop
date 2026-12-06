@@ -31,6 +31,7 @@ mod prefs;
 mod preview;
 mod self_update;
 mod settings_page;
+mod share_dialog;
 mod tasks;
 mod telemetry;
 mod ui;

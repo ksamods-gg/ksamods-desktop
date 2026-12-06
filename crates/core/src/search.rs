@@ -7,9 +7,13 @@ use crate::model::{Index, Listing};
 /// tombstones and unreadable entries never match. An empty query lists
 /// everything by name.
 pub fn search<'a>(index: &'a Index, query: &str) -> Vec<&'a Listing> {
+    search_in(&index.listings, query)
+}
+
+/// [`search`] over other listings, such as the vehicles or saves.
+pub fn search_in<'a>(listings: &'a [Listing], query: &str) -> Vec<&'a Listing> {
     let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-    let mut hits: Vec<(u32, &Listing)> = index
-        .listings
+    let mut hits: Vec<(u32, &Listing)> = listings
         .iter()
         .filter(|l| !l.is_delisted() && l.authored.is_some())
         .filter_map(|l| {

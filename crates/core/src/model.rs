@@ -15,6 +15,10 @@ pub struct Index {
     pub sources: Sources,
     pub listings: Vec<Listing>,
     pub packs: Vec<Pack>,
+    /// From `snapshot-vehicles.json` and `snapshot-saves.json` (RFC 0094),
+    /// loaded on their own; empty in the main snapshot.
+    pub vehicles: Vec<Listing>,
+    pub saves: Vec<Listing>,
     pub game_versions: Vec<String>,
     /// Listings that were in the snapshot but couldn't be read by this client.
     pub unreadable: Vec<Unreadable>,
@@ -109,6 +113,10 @@ pub enum ContentType {
     Mod,
     ModLoader,
     Modpack,
+    /// RFC 0085, in `snapshot-vehicles.json`.
+    Vehicle,
+    /// RFC 0085, in `snapshot-saves.json`.
+    Save,
     #[serde(other)]
     Unknown,
 }
@@ -342,6 +350,9 @@ pub struct Install {
     pub target: Option<String>,
     #[serde(default)]
     pub path: Option<String>,
+    /// A vehicle's or save's folder: the `name` in its `meta.toml` (RFC 0085).
+    #[serde(default)]
+    pub folder: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

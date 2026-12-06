@@ -139,6 +139,12 @@ pub fn error(error: &Error) -> String {
             t!("pack.err_all_retracted", id = id).to_string()
         }
         Error::NotFromPack(name) => t!("pack.err_not_from_pack", name = name).to_string(),
+        Error::NoListing(id) => t!("shared.err_no_listing", id = id).to_string(),
+        Error::NotSignedIn => t!("share.err_signed_out").to_string(),
+        Error::Host { code, message } => match code.as_str() {
+            "expired_token" | "access_denied" => t!("share.sign_in_expired").to_string(),
+            _ => t!("share.err_host", message = message).to_string(),
+        },
         Error::Blocked(blockers) => {
             let mut lines: Vec<String> = blockers.iter().map(blocker).collect();
             lines.push(t!("plan.blocked").to_string());

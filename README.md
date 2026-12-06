@@ -19,6 +19,8 @@ command line tool, `ksamods`, that does everything the app does.
 - **Packs.** Make a new instance from a tested set of mod versions.
 - **Updates.** Update one mod or all of them, read what's new first, and pin the ones you want to
   keep where they are.
+- **Vehicles and saves.** Install shared ones from [ksamods.gg](https://ksamods.gg) with the mods
+  they need, rename your own safely, and share them after signing in to ksamods.gg.
 - **Backups.** Saves, vehicles and the mod list are backed up before an update or removal replaces
   anything. Restore one with a click.
 - **Play.** The right mod loader is fetched and set up for the instance. If a launch fails, the app
@@ -57,6 +59,8 @@ ksamods install DeltaVMap             # into the active instance, with what it n
 ksamods update                        # everything that has a newer fitting release
 ksamods launch                        # start the game for the active instance
 ksamods pack install <pack-id>        # a new instance from a pack
+ksamods vehicles install <id>         # a shared vehicle, with the mods it needs
+ksamods share login                   # sign in to ksamods.gg, to share
 ```
 
 `ksamods --help` lists every command, and `ksamods <command> --help` explains one.

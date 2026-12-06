@@ -1,13 +1,32 @@
-//! `saves list | rename` and `vehicles list | rename` (M8).
+//! `saves` and `vehicles`: `list`, `rename`, `find`, `install` and
+//! `share` (M8).
 
+use ksamods_core::channel;
+use ksamods_ops::shared;
 use ksamods_ops::user_data::{self, Kind};
 use rust_i18n::t;
 
-use crate::setup::ops_failed;
+use crate::mod_cmds::{policy, show_plan};
+use crate::setup::{ops_failed, print_event};
 use crate::{Reported, UserDataAction};
 
-pub fn run(kind: Kind, action: UserDataAction) -> Result<(), Reported> {
+pub fn run(kind: Kind, action: UserDataAction, offline: bool) -> Result<(), Reported> {
     match action {
+        UserDataAction::Find { query } => find(kind, &query.join(" "), offline),
+        UserDataAction::Install {
+            id,
+            version,
+            as_name,
+            target,
+        } => install(
+            kind,
+            &id,
+            version.as_deref(),
+            as_name.as_deref(),
+            target.instance.as_deref(),
+            offline,
+        ),
+        UserDataAction::Share(args) => crate::share_cmds::share(kind, args),
         UserDataAction::List { target, json } => list(kind, target.instance.as_deref(), json),
         UserDataAction::Rename { from, to, target } => {
             let e = user_data::rename(target.instance.as_deref(), kind, &from, &to)
@@ -24,6 +43,67 @@ pub fn run(kind: Kind, action: UserDataAction) -> Result<(), Reported> {
             Ok(())
         }
     }
+}
+
+fn find(kind: Kind, query: &str, offline: bool) -> Result<(), Reported> {
+    let (settings, _) = crate::setup::load_settings()?;
+    let listings = shared::load(kind, policy(offline)).map_err(ops_failed)?;
+    let hits = ksamods_core::search::search_in(&listings, query);
+    if hits.is_empty() {
+        println!("{}", t!("search.none", query = query));
+        return Ok(());
+    }
+    let width = hits.iter().map(|l| l.id.chars().count()).max().unwrap_or(0);
+    for l in &hits {
+        let version = channel::latest(l, settings.channel).map_or("-", |r| r.version.as_str());
+        let summary = l.authored.as_ref().map_or("", |a| a.summary.as_str());
+        println!("{:width$}  {version:8}  {summary}", l.id);
+    }
+    Ok(())
+}
+
+fn install(
+    kind: Kind,
+    id: &str,
+    version: Option<&str>,
+    as_name: Option<&str>,
+    instance: Option<&str>,
+    offline: bool,
+) -> Result<(), Reported> {
+    let listings = shared::load(kind, policy(offline)).map_err(ops_failed)?;
+    let listing = shared::find(&listings, id).map_err(ops_failed)?;
+    let loaded = ksamods_ops::env::load_index(policy(offline), &print_event).map_err(ops_failed)?;
+    let done = shared::install(
+        instance,
+        kind,
+        &loaded.index,
+        listing,
+        version,
+        as_name,
+        &print_event,
+    )
+    .map_err(|e| {
+        let taken = matches!(
+            &e,
+            ksamods_ops::Error::Store(ksamods_ops::ksamods_store::Error::UserDataExists(_))
+        );
+        let reported = ops_failed(e);
+        if taken {
+            eprintln!("{}", t!("shared.use_as"));
+        }
+        reported
+    })?;
+    show_plan(&done.instance, &done.plan, &loaded.index);
+    println!(
+        "{}",
+        t!(
+            "shared.installed",
+            name = done.entry.name,
+            version = done.version,
+            instance = done.instance
+        )
+    );
+    Ok(())
 }
 
 fn list(kind: Kind, instance: Option<&str>, json: bool) -> Result<(), Reported> {

@@ -41,6 +41,25 @@ pub struct InstanceFile {
     /// The pack this instance was made from, at the version it follows (M6).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pack: Option<PackRef>,
+    /// Vehicles and saves installed from the index (RFC 0085). Never
+    /// updated or removed by ksamods on its own: the player changes them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shared: Vec<SharedEntry>,
+}
+
+/// One vehicle or save installed from a listing (RFC 0085 install step 6).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SharedEntry {
+    /// `vehicle` or `save`.
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub id: String,
+    pub version: String,
+    /// The folder it went into, which is also its `name`.
+    pub folder: String,
+    /// sha256 of each file after any rename, by path in the folder; shows
+    /// later whether the player changed it.
+    pub files: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -100,6 +119,7 @@ impl InstanceFile {
             session: None,
             mods: BTreeMap::new(),
             pack: None,
+            shared: Vec::new(),
         }
     }
 

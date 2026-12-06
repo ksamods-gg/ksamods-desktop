@@ -14,6 +14,11 @@ use ksamods_core::model::Index;
 
 /// The snapshot address. RFC 0033 makes it configuration, so callers may pass another.
 pub const DEFAULT_URL: &str = "https://ksamodding.github.io/content-index-releases/v1/index.json";
+/// The vehicle and save snapshots published next to the main one (RFC 0094).
+pub const VEHICLES_URL: &str =
+    "https://ksamodding.github.io/content-index-releases/v1/snapshot-vehicles.json";
+pub const SAVES_URL: &str =
+    "https://ksamodding.github.io/content-index-releases/v1/snapshot-saves.json";
 
 /// How old a cached index may be before a command that wants fresh data refreshes it.
 pub const MAX_AGE: Duration = Duration::from_secs(15 * 60);

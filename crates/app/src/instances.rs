@@ -2065,6 +2065,8 @@ impl Instances {
                         _ => String::new(),
                     };
                     let dir = e.dir.clone();
+                    let share_name = name.clone();
+                    let share_instance = instance.to_string();
                     h_flex()
                         .gap_3()
                         .px_4()
@@ -2090,6 +2092,22 @@ impl Instances {
                                 .disabled(changing)
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.ask_rename(kind, name.clone(), window, cx)
+                                })),
+                        )
+                        .child(
+                            Button::new((id.0, i + 20_000))
+                                .label(t!("instances.share").to_string())
+                                .outline()
+                                .disabled(changing)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    crate::share_dialog::share(
+                                        this.tasks.clone(),
+                                        share_instance.clone(),
+                                        kind,
+                                        share_name.clone(),
+                                        window,
+                                        cx,
+                                    )
                                 })),
                         )
                         .child(

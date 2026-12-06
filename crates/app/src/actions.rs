@@ -10,7 +10,7 @@ use ksamods_ops::ksamods_index::{MAX_AGE, Policy};
 use ksamods_ops::ksamods_store::backup::Backup;
 use ksamods_ops::ksamods_store::mod_list::ModList;
 use ksamods_ops::mods::{self, Flag, Target};
-use ksamods_ops::{OnEvent, env, instances, launch, packs, text, user_data};
+use ksamods_ops::{OnEvent, env, instances, launch, packs, shared, text, user_data};
 use rust_i18n::t;
 
 use crate::tasks::{Say, Tasks, events};
@@ -618,6 +618,51 @@ pub fn rename_user_data(
             move |_| {
                 let e = user_data::rename(Some(&instance), kind, &from, &to).map_err(err)?;
                 Ok(t!("user_data.renamed_short", from = from, to = e.name).to_string())
+            },
+            cx,
+        )
+    });
+}
+
+/// Installs a vehicle or save from the index into `instance`, with the
+/// mods it needs, as `as_name` when its own name is taken (RFC 0085).
+pub fn install_shared(
+    tasks: &Entity<Tasks>,
+    instance: String,
+    kind: user_data::Kind,
+    id: String,
+    as_name: Option<String>,
+    cx: &mut App,
+) {
+    let title = t!("tasks.install", id = id, name = instance).to_string();
+    let key = mods_key(&instance);
+    tasks.update(cx, |tasks, cx| {
+        tasks.run(
+            title,
+            key,
+            true,
+            move |say| {
+                let on = events(say);
+                let listings = shared::load(kind, Policy::IfOlderThan(MAX_AGE)).map_err(err)?;
+                let listing = shared::find(&listings, &id).map_err(err)?;
+                let index = index(&on)?;
+                let done = shared::install(
+                    Some(&instance),
+                    kind,
+                    &index,
+                    listing,
+                    None,
+                    as_name.as_deref(),
+                    &on,
+                )
+                .map_err(err)?;
+                Ok(t!(
+                    "shared.installed",
+                    name = done.entry.name,
+                    version = done.version,
+                    instance = done.instance
+                )
+                .to_string())
             },
             cx,
         )

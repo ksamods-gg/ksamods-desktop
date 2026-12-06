@@ -10,6 +10,8 @@ pub mod instances;
 pub mod launch;
 pub mod mods;
 pub mod packs;
+pub mod share;
+pub mod shared;
 pub mod text;
 pub mod user_data;
 
@@ -64,6 +66,15 @@ pub enum Error {
     NotFromPack(String),
     #[error("the plan is blocked")]
     Blocked(Vec<ksamods_core::resolve::Blocker>),
+    /// No vehicle or save listing with this id.
+    #[error("no listing {0}")]
+    NoListing(String),
+    /// Sharing needs a sign-in to the share host first.
+    #[error("not signed in")]
+    NotSignedIn,
+    /// The share host refused: its error code and message (spec/share-host.md rule 16).
+    #[error("{code}: {message}")]
+    Host { code: String, message: String },
 }
 
 #[derive(Debug, thiserror::Error)]

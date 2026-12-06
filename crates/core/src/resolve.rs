@@ -450,21 +450,67 @@ pub fn install(ctx: &Context, wants: &[Want], choices: &Choices) -> Plan {
 
 /// [`install`], with `why` for the wanted mods themselves.
 fn install_as(ctx: &Context, wants: &[Want], choices: &Choices, why: Why) -> Plan {
-    let mut plan = Plan::default();
-    let mut chosen = ctx.chosen_now();
-    let mut order = Vec::new();
-    let mut queue: VecDeque<Wanted> = wants
-        .iter()
-        .map(|w| Wanted {
+    solve(ctx, choices, |queue, _, _, _| {
+        queue.extend(wants.iter().map(|w| Wanted {
             id: w.id.clone(),
             exact: w.version.clone(),
             range: Range::default(),
             why: why.clone(),
-        })
-        .collect();
+        }))
+    })
+}
+
+/// The release of a vehicle or save (RFC 0085) to install: the newest that
+/// fits the channel and isn't yanked or gone, or `version`.
+pub fn pick_release<'a>(
+    ctx: &Context<'a>,
+    listing: &'a Listing,
+    version: Option<&str>,
+) -> Result<&'a Release, Blocker> {
+    match version {
+        Some(v) => ctx.exact(listing, v, &mut Plan::default()),
+        None => ctx.pick(listing, &Range::default()),
+    }
+}
+
+/// The mods a vehicle's or save's `release` needs (RFC 0085), planned as a
+/// mod's dependencies are: required and recommended ones come along,
+/// conflicts and bounds are checked. The listing itself is never a step;
+/// its compatibility with the game is checked like a mod's.
+pub fn install_needs(
+    ctx: &Context,
+    listing: &Listing,
+    release: &Release,
+    choices: &Choices,
+) -> Plan {
+    solve(ctx, choices, |queue, chosen, plan, ranges| {
+        ctx.notes_for(listing, release, plan);
+        for dep in &release.dependencies {
+            queue_dependency(ctx, &listing.id, dep, choices, chosen, queue, plan, ranges);
+        }
+    })
+}
+
+/// The resolver: `seed` fills the queue, then each wanted mod is picked and
+/// its own dependencies queued, until the queue is empty.
+fn solve(
+    ctx: &Context,
+    choices: &Choices,
+    seed: impl FnOnce(
+        &mut VecDeque<Wanted>,
+        &BTreeMap<String, Chosen>,
+        &mut Plan,
+        &mut Vec<(String, String, Range)>,
+    ),
+) -> Plan {
+    let mut plan = Plan::default();
+    let mut chosen = ctx.chosen_now();
+    let mut order = Vec::new();
+    let mut queue = VecDeque::new();
     let mut whys = BTreeMap::new();
     let mut replaces = BTreeMap::new();
     let mut ranges: Vec<(String, String, Range)> = Vec::new(); // (needed_by, id, range)
+    seed(&mut queue, &chosen, &mut plan, &mut ranges);
 
     while let Some(w) = queue.pop_front() {
         let k = key(&w.id);
@@ -1183,6 +1229,36 @@ mod tests {
 
     fn none() -> BTreeMap<String, Installed> {
         BTreeMap::new()
+    }
+
+    #[test]
+    fn a_vehicle_brings_the_mods_it_needs_but_is_no_step_itself() {
+        let mut min = dep("Parts", DependencyKind::Required);
+        min.min = Some("2.0.0".into());
+        let vehicle = listing(
+            "Rover",
+            vec![rel(
+                "1.0.0",
+                vec![min, dep("Gone", DependencyKind::Required)],
+            )],
+        );
+        let idx = index(vec![listing(
+            "Parts",
+            vec![rel("1.0.0", vec![]), rel("2.1.0", vec![])],
+        )]);
+        let inst = none();
+        let c = ctx(&idx, &inst);
+        let release = pick_release(&c, &vehicle, None).unwrap();
+        let plan = install_needs(&c, &vehicle, release, &Choices::default());
+        assert!(plan.can_run(), "{:?}", plan.blockers);
+        assert_eq!(installs(&plan), [("Parts".into(), "2.1.0".into())]);
+        // A mod the index lacks is a note, not a stop (RFC 0085 install step 3).
+        assert!(
+            plan.notes
+                .iter()
+                .any(|n| matches!(n, Note::NotInIndex { id, .. } if id == "Gone"))
+        );
+        assert!(pick_release(&c, &vehicle, Some("9.9.9")).is_err());
     }
 
     #[test]

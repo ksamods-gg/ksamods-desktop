@@ -22,7 +22,7 @@ use gpui_kit::component::tab::TabBar;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{
-    ActiveTheme, Disableable, Icon, IndexPath, Selectable, Sizable, h_flex, v_flex,
+    ActiveTheme, Disableable, Icon, IndexPath, Selectable, Sizable, WindowExt, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -34,6 +34,8 @@ use ksamods_ops::ksamods_core::model::{
 use ksamods_ops::ksamods_core::resolve;
 use ksamods_ops::ksamods_core::search;
 use ksamods_ops::ksamods_index::{MAX_AGE, Policy};
+use ksamods_ops::shared;
+use ksamods_ops::user_data::Kind;
 use ksamods_ops::{env, size_text};
 use rust_i18n::t;
 
@@ -52,6 +54,9 @@ struct Data {
     instances: Vec<String>,
     game_revision: Option<u64>,
     channel: Channel,
+    /// From their own snapshots (RFC 0094); empty when those failed to load.
+    vehicles: Vec<Listing>,
+    saves: Vec<Listing>,
 }
 
 impl Data {
@@ -79,6 +84,12 @@ impl Data {
         let game_revision = env::game(&settings)
             .and_then(|g| g.version)
             .map(|v| v.revision);
+        let shared = |kind| {
+            shared::load(kind, Policy::IfOlderThan(MAX_AGE)).unwrap_or_else(|e| {
+                tracing::warn!(error = %e, "couldn't load the shared snapshot");
+                Vec::new()
+            })
+        };
         let data = Data {
             index: loaded.index,
             installed,
@@ -86,6 +97,8 @@ impl Data {
             instances,
             game_revision,
             channel: settings.channel,
+            vehicles: shared(Kind::Vehicle),
+            saves: shared(Kind::Save),
         };
         Ok((data, stale.into_inner().unwrap()))
     }
@@ -627,6 +640,9 @@ pub struct Discover {
     view: View,
     /// Packs whose cards show each mod's pinned version.
     open_packs: BTreeSet<String>,
+    /// The name a vehicle or save installs as when its own is taken.
+    install_as: Entity<InputState>,
+    install_as_error: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -686,7 +702,10 @@ impl Discover {
                 cx.notify();
             }),
         ];
+        let install_as = cx.new(|cx| InputState::new(window, cx));
         let mut this = Self {
+            install_as,
+            install_as_error: None,
             list,
             search,
             status: Status::Loading,
@@ -938,12 +957,12 @@ impl Discover {
             ))
             .child(crate::ui::tab(
                 t!("discover.tab_vehicles").to_string(),
-                None,
+                self.data(cx).map(|d| d.vehicles.len()),
                 cx,
             ))
             .child(crate::ui::tab(
                 t!("discover.tab_saves").to_string(),
-                None,
+                self.data(cx).map(|d| d.saves.len()),
                 cx,
             ))
             .on_click(cx.listener(|this, ix: &usize, _, cx| {
@@ -1113,16 +1132,8 @@ impl Discover {
                     .into_any_element()
             }
             View::Packs => self.render_packs(cx),
-            View::Vehicles | View::Saves => Empty::new()
-                .header(
-                    EmptyHeader::new()
-                        .title(EmptyTitle::new().child(t!("discover.shared_soon").to_string()))
-                        .description(
-                            EmptyDescription::new()
-                                .child(t!("discover.shared_soon_hint").to_string()),
-                        ),
-                )
-                .into_any_element(),
+            View::Vehicles => self.render_shared(Kind::Vehicle, cx),
+            View::Saves => self.render_shared(Kind::Save, cx),
         };
         v_flex()
             .size_full()
@@ -1342,6 +1353,189 @@ impl Discover {
             .children(cards)
             .overflow_y_scrollbar()
             .into_any_element()
+    }
+
+    /// The index's vehicles or saves as cards, each with what it needs and
+    /// an Install into the active instance.
+    fn render_shared(&mut self, kind: Kind, cx: &mut Context<Self>) -> AnyElement {
+        let Some(data) = self.data(cx) else {
+            return Skeleton::new().h(px(120.)).w_full().into_any_element();
+        };
+        let theme = cx.theme().clone();
+        let listings = match kind {
+            Kind::Vehicle => &data.vehicles,
+            Kind::Save => &data.saves,
+        };
+        if listings.is_empty() {
+            return Empty::new()
+                .header(
+                    EmptyHeader::new()
+                        .title(EmptyTitle::new().child(t!("discover.shared_none").to_string()))
+                        .description(
+                            EmptyDescription::new().child(t!("discover.shared_hint").to_string()),
+                        ),
+                )
+                .into_any_element();
+        }
+        let query = self.search.read(cx).value().to_string();
+        let hits = search::search_in(listings, &query);
+        let cards: Vec<AnyElement> = hits
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, listing)| {
+                let a = listing.authored.as_ref()?;
+                let release = data.latest(listing)?;
+                let needs: Vec<String> = release
+                    .dependencies
+                    .iter()
+                    .filter_map(|d| d.id.clone())
+                    .collect();
+                let byline = format!(
+                    "{} · {} · {}",
+                    t!("discover.by", authors = a.authors.join(", ")),
+                    release.version,
+                    size_text(release.download.size)
+                );
+                let install = {
+                    let id = listing.id.clone();
+                    let name = shared::own_name(listing);
+                    cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| {
+                        this.install_shared(kind, id.clone(), name.clone(), window, cx)
+                    })
+                };
+                let icon = icon(&self.images, listing, px(48.), cx);
+                Some(
+                    h_flex()
+                        .gap_4()
+                        .p_4()
+                        .items_start()
+                        .border_1()
+                        .border_color(theme.border)
+                        .rounded_lg()
+                        .child(icon)
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_lg()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(a.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(theme.muted_foreground)
+                                        .child(byline),
+                                )
+                                .child(div().child(a.summary.clone()))
+                                .when(!needs.is_empty(), |c| {
+                                    c.child(
+                                        div().text_sm().text_color(theme.muted_foreground).child(
+                                            t!("discover.shared_needs", mods = needs.join(", "))
+                                                .to_string(),
+                                        ),
+                                    )
+                                }),
+                        )
+                        .child(
+                            Button::new(("install-shared", i))
+                                .icon(IconName::Plus)
+                                .label(t!("discover.install").to_string())
+                                .primary()
+                                .small()
+                                .disabled(data.active.is_none())
+                                .on_click(install),
+                        )
+                        .into_any_element(),
+                )
+            })
+            .collect();
+        v_flex()
+            .id("shared")
+            .flex_1()
+            .gap_3()
+            .child(Input::new(&self.search))
+            .children(cards)
+            .overflow_y_scrollbar()
+            .into_any_element()
+    }
+
+    /// Installs a vehicle or save into the active instance, first asking for
+    /// another name when its own is taken there (RFC 0085 install step 4).
+    fn install_shared(
+        &mut self,
+        kind: Kind,
+        id: String,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(instance) = self.data(cx).and_then(|d| d.active.clone()) else {
+            return;
+        };
+        if shared::check_name(Some(&instance), kind, &name).is_ok() {
+            actions::install_shared(&self.tasks, instance, kind, id, None, cx);
+            return;
+        }
+        self.install_as_error = None;
+        self.install_as.update(cx, |input, cx| {
+            input.set_value(format!("{name} 2"), window, cx);
+            input.focus(window, cx);
+        });
+        let this = cx.entity().downgrade();
+        let input = self.install_as.clone();
+        window.open_alert_dialog(cx, move |alert, _, cx| {
+            let error = this
+                .upgrade()
+                .and_then(|this| this.read(cx).install_as_error.clone());
+            let (this, instance, id) = (this.clone(), instance.clone(), id.clone());
+            alert
+                .title(t!("discover.shared_taken", name = name).to_string())
+                .child(
+                    v_flex().gap_2().child(Input::new(&input)).child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().danger)
+                            .when(error.is_none(), |d| {
+                                d.text_color(cx.theme().muted_foreground)
+                            })
+                            .child(
+                                error.unwrap_or_else(|| {
+                                    t!("discover.shared_taken_hint").to_string()
+                                }),
+                            ),
+                    ),
+                )
+                .confirm()
+                .ok_text(t!("discover.install").to_string())
+                .on_ok(move |_, window, cx| {
+                    this.update(cx, |this, cx| {
+                        let to = this.install_as.read(cx).value().to_string();
+                        match shared::check_name(Some(&instance), kind, &to) {
+                            Ok(()) => {
+                                actions::install_shared(
+                                    &this.tasks,
+                                    instance.clone(),
+                                    kind,
+                                    id.clone(),
+                                    Some(to),
+                                    cx,
+                                );
+                                true
+                            }
+                            Err(e) => {
+                                this.install_as_error = Some(ksamods_ops::text::error(&e));
+                                window.refresh();
+                                false
+                            }
+                        }
+                    })
+                    .unwrap_or(true)
+                })
+        });
     }
 
     /// The side panel's Install: into the picked instance, with the loader
