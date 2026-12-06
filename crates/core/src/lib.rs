@@ -6,6 +6,7 @@ pub use semver;
 
 pub mod channel;
 pub mod compat;
+pub mod deeplink;
 pub mod game_version;
 pub mod loader;
 pub mod model;

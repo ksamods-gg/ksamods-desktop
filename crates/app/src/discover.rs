@@ -701,6 +701,11 @@ impl Discover {
         this
     }
 
+    /// Whether the index is in, so [`Discover::show`] can find a mod.
+    pub fn is_loaded(&self, cx: &App) -> bool {
+        self.data(cx).is_some()
+    }
+
     fn data(&self, cx: &App) -> Option<Rc<Data>> {
         self.list.read(cx).delegate().data.clone()
     }

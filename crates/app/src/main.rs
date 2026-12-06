@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::path::PathBuf;
+use std::sync::mpsc;
+use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
@@ -12,6 +14,7 @@ use gpui_kit::component::sidebar::{Sidebar, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, TitleBar, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use ksamods_ops::ksamods_core::deeplink::{self, Link};
 use ksamods_ops::ksamods_store::logging::Crash;
 use rust_i18n::t;
 
@@ -21,6 +24,7 @@ mod actions;
 mod assets;
 mod discover;
 mod first_run;
+mod handover;
 mod images;
 mod instances;
 mod prefs;
@@ -73,6 +77,8 @@ struct Shell {
     settings_page: Entity<settings_page::SettingsPage>,
     /// Shown instead of the pages until the user has been through it.
     first_run: Option<Entity<first_run::FirstRun>>,
+    /// A mod a `ksamods://` link asked for, opened once the index is in.
+    pending_link: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -80,6 +86,8 @@ impl Shell {
     fn new(
         logs_dir: Option<PathBuf>,
         last_crash: Option<Crash>,
+        link: Option<String>,
+        incoming: Option<mpsc::Receiver<String>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -129,6 +137,10 @@ impl Shell {
                 cx.notify();
             }),
             cx.observe_global::<self_update::Updates>(|_, cx| cx.notify()),
+            // The index came in: a link may be waiting for it.
+            cx.observe_in(&discover, window, |this, _, window, cx| {
+                this.open_pending(window, cx)
+            }),
             // "System" follows the OS, also when it changes.
             cx.observe_window_appearance(window, |_, window, cx| {
                 if prefs::get(cx).theme == ksamods_ops::ksamods_store::settings::Theme::System {
@@ -153,7 +165,30 @@ impl Shell {
                 }),
             );
         }
-        Self {
+        if let Some(incoming) = incoming {
+            // ponytail: polls the handover channel 4 times a second; an
+            // async channel if anything else ever needs to wake the UI.
+            cx.spawn_in(window, async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(250))
+                        .await;
+                    for link in incoming.try_iter().collect::<Vec<_>>() {
+                        let alive = this.update_in(cx, |this, window, cx| {
+                            window.activate_window();
+                            if !link.is_empty() {
+                                this.open_link(&link, window, cx);
+                            }
+                        });
+                        if alive.is_err() {
+                            return;
+                        }
+                    }
+                }
+            })
+            .detach();
+        }
+        let mut this = Self {
             logs_dir,
             last_crash,
             page: Page::Discover,
@@ -163,7 +198,50 @@ impl Shell {
             tasks_page,
             settings_page,
             first_run,
+            pending_link: None,
             _subscriptions: subscriptions,
+        };
+        if let Some(link) = link {
+            this.open_link(&link, window, cx);
+        }
+        this
+    }
+
+    /// Follows a `ksamods://` link the app was started with or handed.
+    fn open_link(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        tracing::info!(url, "opening a link");
+        match deeplink::parse(url) {
+            Some(Link::Mod(id)) => {
+                self.pending_link = Some(id);
+                self.open_pending(window, cx);
+            }
+            None => {
+                let note = Notification::error(t!("link.unknown", url = url).to_string());
+                window.push_notification(note, cx);
+            }
+        }
+    }
+
+    /// Opens the mod a link asked for once setup is done and the index is
+    /// in; says so when the index doesn't list it.
+    fn open_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.first_run.is_some() {
+            return;
+        }
+        let Some(id) = self.pending_link.clone() else {
+            return;
+        };
+        let (shown, loaded) = self
+            .discover
+            .update(cx, |d, cx| (d.show(&id, false, cx), d.is_loaded(cx)));
+        if shown || loaded {
+            self.pending_link = None;
+            self.page = Page::Discover;
+            cx.notify();
+        }
+        if !shown && loaded {
+            let note = Notification::error(t!("link.no_mod", id = id).to_string());
+            window.push_notification(note, cx);
         }
     }
 
@@ -420,6 +498,23 @@ fn init_logging() -> Option<PathBuf> {
 
 fn main() {
     let logs_dir = init_logging();
+    // A `ksamods://` link goes to the app already running, if there is one.
+    let link = std::env::args().skip(1).find(|a| {
+        a.get(..deeplink::SCHEME.len())
+            .is_some_and(|s| s.eq_ignore_ascii_case(deeplink::SCHEME))
+    });
+    let app_dir = ksamods_ops::ksamods_store::paths::app_dir().ok();
+    if let Some(dir) = &app_dir
+        && handover::hand_over(dir, link.as_deref().unwrap_or(""))
+    {
+        tracing::info!("handed over to the running app");
+        return;
+    }
+    let incoming = app_dir.and_then(|dir| {
+        handover::listen(&dir)
+            .inspect_err(|error| tracing::warn!(%error, "can't listen for a second start"))
+            .ok()
+    });
     let last_crash = logs_dir
         .as_deref()
         .and_then(ksamods_ops::ksamods_store::logging::take_last_crash);
@@ -465,7 +560,7 @@ fn main() {
             gpui_kit::open_window(options, cx, |window, cx| {
                 prefs::apply_theme(window, cx);
                 self_update::check(false, window, cx);
-                cx.new(|cx| Shell::new(logs_dir, last_crash, window, cx))
+                cx.new(|cx| Shell::new(logs_dir, last_crash, link, incoming, window, cx))
             })
             .expect("failed to open window");
         });
