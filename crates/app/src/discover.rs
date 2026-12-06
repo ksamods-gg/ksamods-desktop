@@ -743,6 +743,25 @@ impl Discover {
         cx.notify();
     }
 
+    /// Opens mod `id`'s page, on its changelog when asked; false when the
+    /// index isn't loaded or doesn't list it.
+    pub fn show(&mut self, id: &str, changelog: bool, cx: &mut Context<Self>) -> bool {
+        let Some(pos) = self.data(cx).and_then(|d| {
+            d.index
+                .listings
+                .iter()
+                .position(|l| l.id.eq_ignore_ascii_case(id))
+        }) else {
+            return false;
+        };
+        self.view = View::Mods;
+        self.open(pos, cx);
+        if changelog && let Some(page) = &mut self.page {
+            page.tab = PageTab::Changelog;
+        }
+        true
+    }
+
     fn open(&mut self, pos: usize, cx: &mut Context<Self>) {
         let count = self
             .data(cx)

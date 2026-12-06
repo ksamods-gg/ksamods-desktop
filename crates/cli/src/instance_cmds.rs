@@ -1,4 +1,4 @@
-//! `instance create | import-profile | list | rename | delete | activate`.
+//! `instance create | import-profile | list | rename | delete | duplicate | activate`.
 
 use ksamods_core::names;
 use ksamods_ops::ksamods_store::instance::Instance;
@@ -123,29 +123,40 @@ pub fn rename(from: &str, to: &str) -> Result<(), Reported> {
 }
 
 pub fn delete(name: &str, yes: bool) -> Result<(), Reported> {
-    let (mut settings, path) = setup::load_settings()?;
-    let library = setup::library(&settings)?;
-    let instance = library.instance(name).map_err(setup::store_failed)?;
     if !yes {
+        let (settings, _) = setup::load_settings()?;
+        let library = setup::library(&settings)?;
+        let instance = library.instance(name).map_err(setup::store_failed)?;
         return Err(fail(t!(
             "instance.confirm_delete",
             name = instance.name,
             dir = instance.dir.display()
         )));
     }
-    let lock = library.lock().map_err(setup::store_failed)?;
-    library
-        .delete(&lock, &instance.name)
-        .map_err(setup::store_failed)?;
+    let (instance, was_active) = ksamods_ops::instances::delete(name).map_err(setup::ops_failed)?;
     println!("{}", t!("instance.deleted", name = instance.name));
-    if settings
-        .active_instance
-        .as_deref()
-        .is_some_and(|a| names::same(a, &instance.name))
-    {
-        settings.active_instance = None;
-        setup::save_settings(&settings, &path)?;
+    if was_active {
         println!("{}", t!("instance.no_active"));
+    }
+    Ok(())
+}
+
+pub fn duplicate(from: &str, to: &str) -> Result<(), Reported> {
+    let (copy, missing) = ksamods_ops::instances::duplicate(from, to).map_err(setup::ops_failed)?;
+    println!(
+        "{}",
+        t!(
+            "instance.duplicated",
+            from = from,
+            name = copy.name,
+            dir = copy.dir.display()
+        )
+    );
+    if !missing.is_empty() {
+        println!(
+            "{}",
+            t!("settings.library_missing", list = missing.join(", "))
+        );
     }
     Ok(())
 }

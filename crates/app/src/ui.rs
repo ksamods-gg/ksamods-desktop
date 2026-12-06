@@ -165,3 +165,12 @@ pub fn chip(
         })
         .child(label.into())
 }
+
+/// "1 mod", "3 mods".
+pub fn mod_count(n: usize) -> String {
+    if n == 1 {
+        rust_i18n::t!("shell.one_mod").to_string()
+    } else {
+        rust_i18n::t!("shell.mods", count = n).to_string()
+    }
+}

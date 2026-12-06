@@ -170,6 +170,27 @@ pub fn find(dir: &Path, name: &str) -> Result<Option<Backup>, Error> {
         .find(|b| b.name.strip_suffix(".zip") == Some(name)))
 }
 
+/// Which of [`FOLDERS`] the backup holds files in; every backup also holds
+/// the mod list.
+pub fn folders(backup: &Path) -> Result<Vec<&'static str>, Error> {
+    let zip =
+        zip::ZipArchive::new(File::open(backup).map_err(Error::io(backup))?).map_err(|e| {
+            Error::Invalid {
+                path: backup.into(),
+                message: e.to_string(),
+            }
+        })?;
+    Ok(FOLDERS
+        .into_iter()
+        .filter(|f| {
+            let prefix = format!("{f}/");
+            zip.file_names()
+                .flatten()
+                .any(|n| n.starts_with(&prefix) && !n.ends_with('/'))
+        })
+        .collect())
+}
+
 /// The backup's `instance.toml`, read without unpacking anything.
 pub fn instance_file(backup: &Path) -> Result<InstanceFile, Error> {
     let invalid = |message: String| Error::Invalid {
@@ -282,6 +303,7 @@ mod tests {
         fs::write(inst.join("saves/One/meta.toml"), "changed").unwrap();
         fs::create_dir_all(inst.join("saves/Two")).unwrap();
         fs::create_dir_all(inst.join("vehicles/Rocket")).unwrap();
+        assert_eq!(folders(&newest.path).unwrap(), ["saves"]);
         restore(&newest.path, &inst).unwrap();
         assert_eq!(
             fs::read_to_string(inst.join("saves/One/meta.toml")).unwrap(),

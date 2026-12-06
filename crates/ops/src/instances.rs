@@ -70,3 +70,31 @@ pub fn activate(name: &str) -> Result<String, Error> {
     settings.save(&path)?;
     Ok(instance.name)
 }
+
+/// A copy of `from` named `to`; see
+/// [`Library::duplicate`](ksamods_store::library::Library::duplicate).
+/// Returns it and the mods that couldn't be linked.
+pub fn duplicate(from: &str, to: &str) -> Result<(Instance, Vec<String>), Error> {
+    let (settings, _) = env::load_settings()?;
+    let library = env::library(&settings)?;
+    let lock = library.lock()?;
+    Ok(library.duplicate(&lock, from, to)?)
+}
+
+/// Deletes an instance and its backups. Returns it, and whether it was the
+/// active one (then none is).
+pub fn delete(name: &str) -> Result<(Instance, bool), Error> {
+    let (mut settings, path) = env::load_settings()?;
+    let library = env::library(&settings)?;
+    let lock = library.lock()?;
+    let instance = library.delete(&lock, name)?;
+    let was_active = settings
+        .active_instance
+        .as_deref()
+        .is_some_and(|a| names::same(a, &instance.name));
+    if was_active {
+        settings.active_instance = None;
+        settings.save(&path)?;
+    }
+    Ok((instance, was_active))
+}

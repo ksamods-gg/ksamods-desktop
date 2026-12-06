@@ -287,8 +287,16 @@ enum InstanceAction {
         #[arg(long, help = t!("cli.yes").to_string())]
         yes: bool,
     },
+    #[command(about = t!("cli.instance_duplicate").to_string())]
+    Duplicate { from: String, to: String },
     #[command(about = t!("cli.instance_activate").to_string())]
     Activate { name: String },
+    #[command(about = t!("cli.instance_loader").to_string())]
+    Loader {
+        name: String,
+        #[arg(help = t!("cli.loader_pin").to_string())]
+        pin: Option<String>,
+    },
     #[command(about = t!("cli.instance_args").to_string())]
     Args {
         name: String,
@@ -355,7 +363,9 @@ fn main() -> ExitCode {
             InstanceAction::List { json } => instance_cmds::list(json),
             InstanceAction::Rename { from, to } => instance_cmds::rename(&from, &to),
             InstanceAction::Delete { name, yes } => instance_cmds::delete(&name, yes),
+            InstanceAction::Duplicate { from, to } => instance_cmds::duplicate(&from, &to),
             InstanceAction::Activate { name } => instance_cmds::activate(&name),
+            InstanceAction::Loader { name, pin } => launch_cmds::set_loader(&name, pin.as_deref()),
             InstanceAction::Args { name, args } => launch_cmds::set_args(&name, &args),
         },
         Command::Install {

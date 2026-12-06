@@ -10,7 +10,7 @@ gpui_kit::assets::icon_assets!(
     ExtraIcons,
     [
         Package, Compass, Boxes, ListChecks, Pin, Trash, LayoutGrid, LayoutList, FileInput,
-        FileOutput
+        FileOutput, RotateCcw
     ]
 );
 

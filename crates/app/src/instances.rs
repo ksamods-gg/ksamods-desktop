@@ -1,61 +1,90 @@
-//! Instances: pick one, see and change its mods, play it, read its logs.
+//! Instances (M9 look): a list of cards, and the picked one's mods, log,
+//! backups and launch options.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::rc::Rc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
-use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::description_list::DescriptionList;
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::list::ListItem;
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::tab::TabBar;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{
-    ActiveTheme, Disableable, Selectable, Sizable, WindowExt, h_flex, v_flex,
+    ActiveTheme, Disableable, Icon, Selectable, Sizable, WindowExt, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ksamods_ops::adopt;
 use ksamods_ops::instances::{self, Listed};
+use ksamods_ops::ksamods_core::model::Index;
 use ksamods_ops::ksamods_core::resolve::{Note, Plan, Step};
 use ksamods_ops::ksamods_game::logs;
-use ksamods_ops::ksamods_store::backup::Backup;
 use ksamods_ops::ksamods_store::instance::Instance;
 use ksamods_ops::ksamods_store::mod_list::ModList;
 use ksamods_ops::mods::Flag;
-use ksamods_ops::text;
+use ksamods_ops::{env, text};
 use rust_i18n::t;
 
 use crate::tasks::{Finished, Tasks};
-use crate::{actions, preview};
+use crate::ui::{active_tag, card, card_row, chip, label_value, section_label};
+use crate::{actions, prefs, preview};
 
 /// The last lines of a log worth showing.
 const LOG_LINES: usize = 400;
+/// How often a followed log is read again.
+const FOLLOW_EVERY: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab_ {
     Mods,
     Log,
     Backups,
+    Launch,
 }
 
-/// The loader's console output and the newest game log, as text.
+#[derive(Clone, Copy, PartialEq)]
+enum LogSource {
+    Loader,
+    Game,
+}
+
+/// A log's tail, where it is and when it was last written.
+#[derive(Clone)]
+struct LogFile {
+    path: PathBuf,
+    text: String,
+    /// Unix seconds.
+    modified: Option<u64>,
+}
+
+/// The loader's console output and the newest game log.
 struct Logs {
-    output: Option<(PathBuf, String)>,
-    game: Option<(PathBuf, String)>,
+    output: Option<LogFile>,
+    game: Option<LogFile>,
 }
 
-fn tail(path: &Path) -> Option<(PathBuf, String)> {
+fn tail(path: &Path) -> Option<LogFile> {
     let text = std::fs::read_to_string(path).ok()?;
     let lines: Vec<&str> = text.lines().collect();
-    let tail = lines[lines.len().saturating_sub(LOG_LINES)..].join("\n");
-    Some((path.to_path_buf(), tail))
+    let modified = std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs());
+    Some(LogFile {
+        path: path.to_path_buf(),
+        text: lines[lines.len().saturating_sub(LOG_LINES)..].join("\n"),
+        modified,
+    })
 }
 
 fn read_logs(dir: &Path) -> Logs {
@@ -77,7 +106,8 @@ fn read_logs(dir: &Path) -> Logs {
     }
 }
 
-/// Newer releases for the selected instance's mods, keyed by lowercase id.
+/// Newer releases for the selected instance's mods, keyed by lowercase id,
+/// and the index they came from.
 struct Updates {
     instance: String,
     /// The version an update installs.
@@ -85,10 +115,11 @@ struct Updates {
     /// Pinned mods with a newer release, and that release.
     pinned: HashMap<String, String>,
     pack: Option<actions::PackStatus>,
+    index: Rc<Index>,
 }
 
 impl Updates {
-    fn of(instance: String, plan: &Plan) -> Updates {
+    fn of(instance: String, plan: &Plan, index: Index) -> Updates {
         let newer = plan
             .steps
             .iter()
@@ -115,56 +146,134 @@ impl Updates {
             newer,
             pinned,
             pack: None,
+            index: Rc::new(index),
         }
     }
 }
 
+/// What the page asks the shell to show.
+pub enum Go {
+    /// Discover, to add mods.
+    Discover,
+    /// A mod's page, on its changelog when `changelog`.
+    Mod { id: String, changelog: bool },
+}
+
+impl EventEmitter<Go> for Instances {}
+
 pub struct Instances {
     tasks: Entity<Tasks>,
     updates: Option<Updates>,
+    checking: bool,
     listed: Option<Listed>,
     /// Each instance's mod folders ksamods doesn't manage.
     unmanaged: HashMap<String, Vec<String>>,
     error: Option<String>,
     selected: Option<String>,
     tab: Tab_,
+    /// The game's version, once looked for.
+    game_version: Option<String>,
     logs: Option<Logs>,
-    /// The selected instance's backups, when the Backups tab loaded them.
-    backups: Option<(String, Vec<Backup>)>,
+    log_source: LogSource,
+    /// Only lines of this level; all when `None`.
+    log_level: Option<Level>,
+    log_search: Entity<InputState>,
+    follow: Option<Task<()>>,
+    /// The selected instance's backups and what each holds.
+    backups: Option<(String, Vec<actions::BackupInfo>)>,
+    filter: Entity<InputState>,
     new_name: Entity<InputState>,
+    args: Entity<InputState>,
+    /// The instance whose arguments `args` shows.
+    args_for: Option<String>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// The arguments as typed, split on spaces.
+// ponytail: no quoting, so an argument can't hold a space; parse quotes if a
+// game option ever needs one.
+fn split_args(text: &str) -> Vec<String> {
+    text.split_whitespace().map(String::from).collect()
 }
 
 impl Instances {
     pub fn new(tasks: Entity<Tasks>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let new_name = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(t!("instances.new_placeholder").to_string())
-        });
+        let input = |key: &str, window: &mut Window, cx: &mut Context<Self>| {
+            let placeholder = t!(key).to_string();
+            cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
+        };
+        let new_name = input("instances.new_placeholder", window, cx);
+        let filter = input("instances.filter", window, cx);
+        let log_search = input("instances.search_log", window, cx);
+        let args = input("instances.args_placeholder", window, cx);
         let subscriptions = vec![
             // Anything a task changed may show here.
             cx.subscribe(&tasks, |this, _, _: &Finished, cx| this.reload(cx)),
             cx.observe(&tasks, |_, _, cx| cx.notify()),
+            cx.observe_global::<prefs::Prefs>(|this, cx| this.find_game(cx)),
             cx.subscribe_in(&new_name, window, |this, _, e: &InputEvent, window, cx| {
                 if let InputEvent::PressEnter { .. } = e {
                     this.create(window, cx);
+                    window.close_dialog(cx);
+                }
+            }),
+            cx.subscribe(&filter, |_, _, e: &InputEvent, cx| {
+                if let InputEvent::Change = e {
+                    cx.notify();
+                }
+            }),
+            cx.subscribe(&log_search, |_, _, e: &InputEvent, cx| {
+                if let InputEvent::Change = e {
+                    cx.notify();
+                }
+            }),
+            cx.subscribe(&args, |this, _, e: &InputEvent, cx| {
+                if let InputEvent::PressEnter { .. } | InputEvent::Blur = e {
+                    this.save_args(cx);
                 }
             }),
         ];
         let mut this = Self {
             tasks,
             updates: None,
+            checking: false,
             listed: None,
             unmanaged: HashMap::new(),
             error: None,
             selected: None,
             tab: Tab_::Mods,
+            game_version: None,
             logs: None,
+            log_source: LogSource::Loader,
+            log_level: None,
+            log_search,
+            follow: None,
             backups: None,
+            filter,
             new_name,
+            args,
+            args_for: None,
             _subscriptions: subscriptions,
         };
         this.reload(cx);
+        this.find_game(cx);
         this
+    }
+
+    /// Looks for the game off the UI thread; detection runs other programs.
+    fn find_game(&mut self, cx: &mut Context<Self>) {
+        let settings = prefs::get(cx).clone();
+        let task = cx.background_spawn(async move {
+            env::game(&settings).and_then(|g| g.version.map(|v| v.to_string()))
+        });
+        cx.spawn(async move |this, cx| {
+            let version = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.game_version = version;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
@@ -194,6 +303,8 @@ impl Instances {
                                 .clone()
                                 .or_else(|| listed.instances.first().map(|i| i.name.clone()));
                         }
+                        // The arguments may have been saved: show them as stored.
+                        this.args_for = None;
                         this.listed = Some(listed);
                         this.error = None;
                     }
@@ -202,7 +313,10 @@ impl Instances {
                         this.error = Some(ksamods_ops::text::error(&e));
                     }
                 }
-                this.load_tab(cx);
+                this.load_backups(cx);
+                if this.tab == Tab_::Log {
+                    this.load_logs(cx);
+                }
                 this.check_updates(cx);
                 cx.notify();
             });
@@ -215,6 +329,7 @@ impl Instances {
         let Some(instance) = self.selected.clone() else {
             return;
         };
+        self.checking = true;
         let task = cx.background_spawn({
             let instance = instance.clone();
             async move {
@@ -225,9 +340,10 @@ impl Instances {
         cx.spawn(async move |this, cx| {
             let (mods, pack) = task.await;
             let _ = this.update(cx, |this, cx| {
+                this.checking = false;
                 // Not worth a toast: the page just shows no updates.
                 match mods {
-                    Ok((plan, _)) => this.updates = Some(Updates::of(instance, &plan)),
+                    Ok((plan, index)) => this.updates = Some(Updates::of(instance, &plan, index)),
                     Err(error) => tracing::warn!(%error, "couldn't check for updates"),
                 }
                 match pack {
@@ -242,6 +358,13 @@ impl Instances {
             });
         })
         .detach();
+    }
+
+    /// The update check for the selected instance, once it's done.
+    fn updates(&self) -> Option<&Updates> {
+        self.updates
+            .as_ref()
+            .filter(|u| Some(&u.instance) == self.selected.as_ref())
     }
 
     /// Plans updating `ids` (all when empty) and shows the plan; the update
@@ -367,15 +490,6 @@ impl Instances {
             .find(|i| i.name == *name)
     }
 
-    /// Loads what the open tab shows, if it reads files.
-    fn load_tab(&mut self, cx: &mut Context<Self>) {
-        match self.tab {
-            Tab_::Mods => {}
-            Tab_::Log => self.load_logs(cx),
-            Tab_::Backups => self.load_backups(cx),
-        }
-    }
-
     fn load_backups(&mut self, cx: &mut Context<Self>) {
         let Some(instance) = self.selected.clone() else {
             return;
@@ -421,119 +535,6 @@ impl Instances {
         });
     }
 
-    fn render_backups(
-        &mut self,
-        instance: &str,
-        changing: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let theme = cx.theme().clone();
-        let backups = self
-            .backups
-            .as_ref()
-            .filter(|(i, _)| i == instance)
-            .map(|(_, b)| b.clone());
-        let toolbar = h_flex().pb_2().gap_2().child({
-            let instance = instance.to_string();
-            Button::new("backup-now")
-                .icon(IconName::Plus)
-                .label(t!("instances.backup_now").to_string())
-                .outline()
-                .small()
-                .disabled(changing)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    actions::backup_now(&this.tasks, instance.clone(), cx)
-                }))
-        });
-        let Some(backups) = backups else {
-            return v_flex().child(toolbar).into_any_element();
-        };
-        if backups.is_empty() {
-            return v_flex()
-                .child(toolbar)
-                .child(
-                    Empty::new().header(
-                        EmptyHeader::new()
-                            .title(EmptyTitle::new().child(t!("instances.no_backups").to_string()))
-                            .description(
-                                EmptyDescription::new()
-                                    .child(t!("instances.no_backups_hint").to_string()),
-                            ),
-                    ),
-                )
-                .into_any_element();
-        }
-        let rows =
-            backups.into_iter().enumerate().map(|(i, b)| {
-                let reason = match b.reason.as_str() {
-                    "update" => t!("backup.reason_update"),
-                    "pack-update" => t!("backup.reason_pack_update"),
-                    "remove" => t!("backup.reason_remove"),
-                    "loader" => t!("backup.reason_loader"),
-                    "restore" => t!("backup.reason_restore"),
-                    "manual" => t!("backup.reason_manual"),
-                    other => other.to_string().into(),
-                };
-                let (restore_name, delete_name) = (b.name.clone(), b.name.clone());
-                let instance = instance.to_string();
-                h_flex()
-                    .py_2()
-                    .gap_3()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(reason.to_string()),
-                            )
-                            .child(div().text_xs().text_color(theme.muted_foreground).child(
-                                format!(
-                                    "{} · {}",
-                                    ago_text(b.created_at),
-                                    ksamods_ops::size_text(b.size)
-                                ),
-                            )),
-                    )
-                    .child(
-                        Button::new(("restore", i))
-                            .icon(IconName::Undo2)
-                            .label(t!("instances.restore").to_string())
-                            .outline()
-                            .small()
-                            .disabled(changing)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.preview_restore(restore_name.clone(), window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new(("delete-backup", i))
-                            .icon(IconName::Delete)
-                            .ghost()
-                            .small()
-                            .disabled(changing)
-                            .tooltip(t!("instances.delete_backup").to_string())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                actions::delete_backup(
-                                    &this.tasks,
-                                    instance.clone(),
-                                    delete_name.clone(),
-                                    cx,
-                                )
-                            })),
-                    )
-            });
-        v_flex()
-            .id("backups")
-            .size_full()
-            .child(toolbar)
-            .children(rows)
-            .overflow_y_scrollbar()
-            .into_any_element()
-    }
-
     fn load_logs(&mut self, cx: &mut Context<Self>) {
         let Some(dir) = self.selected().map(|i| i.dir.clone()) else {
             return;
@@ -549,6 +550,39 @@ impl Instances {
         .detach();
     }
 
+    /// Reads the log again every few seconds while on and the Log tab is open.
+    fn set_follow(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.follow = on.then(|| {
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(FOLLOW_EVERY).await;
+                    let alive = this.update(cx, |this, cx| {
+                        if this.tab == Tab_::Log {
+                            this.load_logs(cx);
+                        }
+                    });
+                    if alive.is_err() {
+                        return;
+                    }
+                }
+            })
+        });
+        cx.notify();
+    }
+
+    fn save_args(&mut self, cx: &mut Context<Self>) {
+        let Some(inst) = self.selected().cloned() else {
+            return;
+        };
+        if self.args_for.as_deref() != Some(&inst.name) {
+            return;
+        }
+        let args = split_args(&self.args.read(cx).value());
+        if args != inst.file.launch_args {
+            actions::set_args(&self.tasks, inst.name, args, cx);
+        }
+    }
+
     /// What the instance list last read, for the sidebar.
     pub fn listed(&self) -> Option<&Listed> {
         self.listed.as_ref()
@@ -558,7 +592,11 @@ impl Instances {
         self.selected = Some(name);
         self.logs = None;
         self.backups = None;
-        self.load_tab(cx);
+        self.args_for = None;
+        self.load_backups(cx);
+        if self.tab == Tab_::Log {
+            self.load_logs(cx);
+        }
         self.check_updates(cx);
         cx.notify();
     }
@@ -574,63 +612,165 @@ impl Instances {
         actions::create_instance(&self.tasks, name, cx);
     }
 
-    fn render_sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Asks for a name, then creates the instance.
+    fn ask_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = self.new_name.clone();
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let this = this.clone();
+            alert
+                .title(t!("instances.new_title").to_string())
+                .child(Input::new(&input))
+                .confirm()
+                .ok_text(t!("instances.create").to_string())
+                .on_ok(move |_, window, cx| {
+                    let _ = this.update(cx, |this, cx| this.create(window, cx));
+                    true
+                })
+        });
+        self.new_name
+            .update(cx, |input, cx| input.focus(window, cx));
+    }
+
+    fn ask_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(inst) = self.selected().cloned() else {
+            return;
+        };
+        let tasks = self.tasks.clone();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (tasks, name) = (tasks.clone(), inst.name.clone());
+            alert
+                .title(t!("instances.delete_title", name = inst.name).to_string())
+                .description(
+                    t!(
+                        "instances.delete_warning",
+                        name = inst.name,
+                        dir = inst.dir.display()
+                    )
+                    .to_string(),
+                )
+                .confirm()
+                .ok_text(t!("instances.delete_button_short").to_string())
+                .ok_variant(ButtonVariant::Danger)
+                .on_ok(move |_, _, cx| {
+                    actions::delete_instance(&tasks, name.clone(), cx);
+                    true
+                })
+        });
+    }
+
+    fn render_list(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
         let active = self.listed.as_ref().and_then(|l| l.active.clone());
-        let items: Vec<ListItem> = self
+        let updates = self.updates().map(|u| (u.instance.clone(), u.newer.len()));
+        let cards: Vec<AnyElement> = self
             .listed
             .iter()
             .flat_map(|l| &l.instances)
             .enumerate()
             .map(|(i, inst)| {
                 let name = inst.name.clone();
-                let is_active = active.as_deref() == Some(name.as_str());
-                ListItem::new(("instance", i))
-                    .selected(self.selected.as_deref() == Some(name.as_str()))
+                let selected = self.selected.as_deref() == Some(name.as_str());
+                let mods = crate::ui::mod_count(inst.file.mods.len());
+                let pending = updates
+                    .as_ref()
+                    .filter(|(u, n)| *u == name && *n > 0)
+                    .map(|(_, n)| *n);
+                let status = if actions::launch_failure(&name).is_some() {
+                    t!("instances.launch_failed").to_string()
+                } else if let Some(n) = pending {
+                    t!("instances.n_updates", count = n).to_string()
+                } else {
+                    match inst.file.last_played {
+                        Some(at) => t!("instances.played_ago", ago = ago_text(at).to_lowercase())
+                            .to_string(),
+                        None => t!("instances.never_played").to_string(),
+                    }
+                };
+                v_flex()
+                    .id(("instance", i))
+                    .gap_1()
+                    .p_3()
+                    .rounded_lg()
+                    .border_1()
+                    .cursor_pointer()
+                    .map(|this| {
+                        if selected {
+                            this.bg(theme.secondary).border_color(theme.border)
+                        } else {
+                            this.border_color(theme.transparent)
+                                .hover(|s| s.bg(theme.secondary))
+                        }
+                    })
                     .child(
                         h_flex()
-                            .w_full()
                             .gap_2()
-                            .child(div().flex_1().truncate().child(name.clone()))
-                            .children(is_active.then(|| {
-                                Tag::success()
-                                    .small()
-                                    .child(t!("instances.active").to_string())
-                            })),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(name.clone()),
+                            )
+                            .children(
+                                (active.as_deref() == Some(name.as_str()))
+                                    .then(|| active_tag(cx).small()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("{mods} · {status}")),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| this.select(name.clone(), cx)))
+                    .into_any_element()
             })
             .collect();
         v_flex()
-            .w(px(220.))
+            .w(px(240.))
             .h_full()
             .flex_shrink_0()
             .p_3()
             .gap_2()
             .border_r_1()
-            .border_color(cx.theme().border)
+            .border_color(theme.border)
+            .child(
+                h_flex()
+                    .justify_between()
+                    .pl_1()
+                    .child(section_label(t!("nav.instances").to_string(), cx))
+                    .child(
+                        Button::new("new-instance-plus")
+                            .icon(IconName::Plus)
+                            .ghost()
+                            .small()
+                            .tooltip(t!("instances.new").to_string())
+                            .on_click(cx.listener(|this, _, window, cx| this.ask_new(window, cx))),
+                    ),
+            )
             .child(
                 v_flex()
                     .id("instance-list")
                     .flex_1()
                     .gap_1()
-                    .children(items)
+                    .children(cards)
                     .overflow_y_scrollbar(),
             )
-            .child(Input::new(&self.new_name).small())
             .child(
-                Button::new("create")
+                Button::new("new-instance")
                     .icon(IconName::Plus)
-                    .label(t!("instances.create").to_string())
+                    .label(t!("instances.new").to_string())
                     .outline()
-                    .small()
-                    .on_click(cx.listener(|this, _, window, cx| this.create(window, cx))),
+                    .w_full()
+                    .on_click(cx.listener(|this, _, window, cx| this.ask_new(window, cx))),
             )
             .child(
                 Button::new("import-profile")
                     .icon(IconName::FileInput)
                     .label(t!("instances.import_profile").to_string())
                     .ghost()
-                    .small()
+                    .w_full()
                     .tooltip(t!("instances.import_profile_hint").to_string())
                     .on_click(
                         cx.listener(|this, _, _, cx| actions::import_profile(&this.tasks, cx)),
@@ -638,10 +778,60 @@ impl Instances {
             )
     }
 
-    fn render_detail(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn more_menu(&self, is_active: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity().downgrade();
+        let name = self.selected.clone().unwrap_or_default();
+        Button::new("more")
+            .icon(IconName::Ellipsis)
+            .outline()
+            .dropdown_menu(move |menu, _, _| {
+                let act = |f: fn(&mut Instances, &mut Window, &mut Context<Instances>)| {
+                    let this = this.clone();
+                    move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                        let _ = this.update(cx, |this, cx| f(this, window, cx));
+                    }
+                };
+                menu.when(!is_active, |menu| {
+                    menu.item(
+                        PopupMenuItem::new(t!("instances.make_active").to_string()).on_click(act(
+                            |this, _, cx| {
+                                if let Some(n) = this.selected.clone() {
+                                    actions::activate(&this.tasks, n, cx)
+                                }
+                            },
+                        )),
+                    )
+                })
+                .item(
+                    PopupMenuItem::new(t!("instances.import").to_string())
+                        .on_click(act(|this, window, cx| this.import(window, cx))),
+                )
+                .item(
+                    PopupMenuItem::new(t!("instances.export").to_string())
+                        .on_click(act(|this, window, cx| this.export(window, cx))),
+                )
+                .item(
+                    PopupMenuItem::new(t!("instances.duplicate").to_string()).on_click(act(
+                        |this, _, cx| {
+                            if let Some(n) = this.selected.clone() {
+                                actions::duplicate(&this.tasks, n, cx)
+                            }
+                        },
+                    )),
+                )
+                .separator()
+                .item(
+                    PopupMenuItem::new(t!("instances.delete_named", name = name).to_string())
+                        .on_click(act(|this, window, cx| this.ask_delete(window, cx))),
+                )
+            })
+    }
+
+    fn render_detail(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(inst) = self.selected().cloned() else {
             return v_flex()
                 .flex_1()
+                .h_full()
                 .justify_center()
                 .child(
                     Empty::new().header(
@@ -655,106 +845,41 @@ impl Instances {
                 )
                 .into_any_element();
         };
+        let theme = cx.theme().clone();
         let name = inst.name.clone();
         let is_active = self.listed.as_ref().and_then(|l| l.active.as_deref()) == Some(&name);
         let tasks = self.tasks.read(cx);
         let playing = tasks.is_running(&actions::launch_key(&name));
         let changing = tasks.is_running(&actions::mods_key(&name));
 
-        let facts = DescriptionList::horizontal()
-            .columns(2)
-            .bordered(true)
-            .item(
-                t!("instances.playtime").to_string(),
-                duration_text(inst.file.playtime_secs),
-                1,
-            )
-            .item(
-                t!("instances.last_played").to_string(),
-                inst.file
-                    .last_played
-                    .map(ago_text)
-                    .unwrap_or_else(|| t!("instances.never").to_string()),
-                1,
-            )
-            .item(
-                t!("instances.loader").to_string(),
-                inst.file
-                    .loader
-                    .as_ref()
-                    .map(|l| format!("{} {}", l.id, l.version))
-                    .unwrap_or_else(|| t!("instances.loader_auto").to_string()),
-                1,
-            )
-            .item(
-                t!("instances.mods").to_string(),
-                inst.file.mods.len().to_string(),
-                1,
-            );
-        let pack_name = self
-            .updates
-            .as_ref()
-            .filter(|u| u.instance == name)
-            .and_then(|u| u.pack.as_ref())
-            .map(|p| p.name.clone());
-        let facts = match &inst.file.pack {
-            Some(pack) => facts.item(
-                t!("instances.pack").to_string(),
-                format!("{} {}", pack_name.unwrap_or(pack.id.clone()), pack.version),
-                2,
-            ),
-            None => facts,
-        };
+        if self.args_for.as_deref() != Some(&name) {
+            let value = inst.file.launch_args.join(" ");
+            self.args
+                .update(cx, |input, cx| input.set_value(value, window, cx));
+            self.args_for = Some(name.clone());
+        }
 
         let header = h_flex()
             .gap_3()
             .child(
                 div()
-                    .text_xl()
+                    .text_2xl()
                     .font_weight(FontWeight::BOLD)
                     .child(name.clone()),
             )
-            .child(if is_active {
-                Tag::success()
-                    .child(t!("instances.active").to_string())
-                    .into_any_element()
-            } else {
-                let name = name.clone();
-                Button::new("activate")
-                    .label(t!("instances.make_active").to_string())
-                    .outline()
-                    .small()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        actions::activate(&this.tasks, name.clone(), cx)
-                    }))
-                    .into_any_element()
-            })
+            .children(is_active.then(|| active_tag(cx)))
             .child(div().flex_1())
-            .child(
-                Button::new("import")
-                    .icon(IconName::FileInput)
-                    .ghost()
-                    .disabled(changing)
-                    .tooltip(t!("instances.import").to_string())
-                    .on_click(cx.listener(|this, _, window, cx| this.import(window, cx))),
-            )
-            .child(
-                Button::new("export")
-                    .icon(IconName::FileOutput)
-                    .ghost()
-                    .tooltip(t!("instances.export").to_string())
-                    .on_click(cx.listener(|this, _, window, cx| this.export(window, cx))),
-            )
             .child(
                 Button::new("open-folder")
                     .icon(IconName::FolderOpen)
-                    .ghost()
-                    .tooltip(t!("instances.open_folder").to_string())
+                    .label(t!("instances.open_folder_short").to_string())
+                    .outline()
                     .on_click({
                         let dir = inst.dir.clone();
                         move |_, _, cx| cx.open_with_system(&dir)
                     }),
             )
+            .child(self.more_menu(is_active, cx))
             .child({
                 let name = name.clone();
                 Button::new("play")
@@ -772,98 +897,282 @@ impl Instances {
                     }))
             });
 
+        let loader = inst.file.loader.as_ref().map_or_else(
+            || t!("instances.loader_auto").to_string(),
+            |l| format!("{} {}", l.id, l.version),
+        );
+        let played = match inst.file.last_played {
+            Some(at) => format!(
+                "{} · {}",
+                duration_text(inst.file.playtime_secs),
+                ago_text(at).to_lowercase()
+            ),
+            None => t!("instances.never").to_string(),
+        };
+        let pack_name = self
+            .updates()
+            .and_then(|u| u.pack.as_ref())
+            .map(|p| p.name.clone());
+        let meta = h_flex()
+            .gap_6()
+            .flex_wrap()
+            .child(label_value(t!("instances.loader").to_string(), loader, cx))
+            .child(label_value(
+                t!("instances.game").to_string(),
+                self.game_version.clone().unwrap_or_else(|| "?".into()),
+                cx,
+            ))
+            .child(label_value(t!("instances.played").to_string(), played, cx))
+            .children(inst.file.pack.as_ref().map(|pack| {
+                label_value(
+                    t!("instances.pack").to_string(),
+                    format!("{} {}", pack_name.unwrap_or(pack.id.clone()), pack.version),
+                    cx,
+                )
+            }));
+
+        let failure = actions::launch_failure(&name);
+        let backups = self
+            .backups
+            .as_ref()
+            .filter(|(i, _)| *i == name)
+            .map(|(_, b)| b.len());
         let tabs = TabBar::new("instance-tabs")
             .underline()
             .selected_index(match self.tab {
                 Tab_::Mods => 0,
                 Tab_::Log => 1,
                 Tab_::Backups => 2,
+                Tab_::Launch => 3,
             })
-            .child(Tab::new().label(t!("instances.tab_mods").to_string()))
-            .child(Tab::new().label(t!("instances.tab_log").to_string()))
-            .child(Tab::new().label(t!("instances.tab_backups").to_string()))
+            .child(crate::ui::tab(
+                t!("instances.tab_mods").to_string(),
+                Some(inst.file.mods.len()),
+                cx,
+            ))
+            .child(crate::ui::tab(
+                t!("instances.tab_log").to_string(),
+                failure.as_ref().map(|_| 1),
+                cx,
+            ))
+            .child(crate::ui::tab(
+                t!("instances.tab_backups").to_string(),
+                backups,
+                cx,
+            ))
+            .child(crate::ui::tab(
+                t!("instances.tab_launch").to_string(),
+                None,
+                cx,
+            ))
             .on_click(cx.listener(|this, ix: &usize, _, cx| {
                 this.tab = match ix {
                     0 => Tab_::Mods,
                     1 => Tab_::Log,
-                    _ => Tab_::Backups,
+                    2 => Tab_::Backups,
+                    _ => Tab_::Launch,
                 };
-                this.load_tab(cx);
+                match this.tab {
+                    Tab_::Log => this.load_logs(cx),
+                    Tab_::Backups => this.load_backups(cx),
+                    _ => {}
+                }
                 cx.notify();
             }));
 
         let body = match self.tab {
-            Tab_::Mods => self.render_mods(&inst, changing, cx),
+            Tab_::Mods => self.render_mods(&inst, failure, changing, cx),
             Tab_::Log => self.render_logs(cx),
             Tab_::Backups => self.render_backups(&name, changing, cx),
+            Tab_::Launch => self.render_launch(&inst, changing, cx),
         };
 
         v_flex()
             .flex_1()
             .min_w_0()
             .h_full()
+            .child(
+                v_flex()
+                    .px_6()
+                    .pt_5()
+                    .gap_3()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(header)
+                    .child(meta)
+                    .child(tabs),
+            )
+            .child(
+                v_flex()
+                    .id("instance-body")
+                    .flex_1()
+                    .min_h_0()
+                    .px_6()
+                    .py_4()
+                    .child(body)
+                    .overflow_y_scrollbar(),
+            )
+            .into_any_element()
+    }
+
+    /// The card a failed launch leaves until the next good one.
+    fn render_failure(
+        &self,
+        inst: &Instance,
+        failure: &actions::LaunchFailure,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let name = inst.name.clone();
+        let suspect = failure.suspect.as_ref().map(|(id, line)| {
+            let version = inst
+                .file
+                .mods
+                .iter()
+                .find(|(m, _)| m.eq_ignore_ascii_case(id))
+                .map(|(_, e)| e.version.clone())
+                .unwrap_or_default();
+            (id.clone(), version, line.clone())
+        });
+        let title = if failure.never_started {
+            t!("instances.failed_starting")
+        } else {
+            t!("instances.failed_running")
+        };
+        let explain = match &suspect {
+            Some((id, version, _)) => h_flex()
+                .flex_wrap()
+                .gap_x_1()
+                .child(t!("instances.failed_points_to").to_string())
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(format!("{id} {version}")),
+                )
+                .child(t!("instances.failed_against", loader = failure.loader).to_string()),
+            None => h_flex().child(t!("instances.failed_no_suspect").to_string()),
+        };
+        let mut buttons = h_flex().flex_1().gap_2().flex_wrap();
+        if let Some((id, _, _)) = &suspect {
+            let (name, id) = (name.clone(), id.clone());
+            buttons = buttons.child(
+                Button::new("disable-play")
+                    .label(t!("instances.disable_and_play", id = id).to_string())
+                    .primary()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        actions::dismiss_failure(&name);
+                        actions::play_without(&this.tasks, name.clone(), Some(id.clone()), cx)
+                    })),
+            );
+        }
+        let log = failure.log.clone();
+        buttons = buttons.child(
+            Button::new("open-log")
+                .label(t!("instances.open_full_log").to_string())
+                .outline()
+                .on_click(move |_, _, cx| cx.open_with_system(&log)),
+        );
+        if let Some(url) = failure.report_url.clone() {
+            buttons = buttons.child(
+                Button::new("report")
+                    .label(t!("instances.report_author").to_string())
+                    .outline()
+                    .on_click(move |_, _, cx| cx.open_url(&url)),
+            );
+        }
+        let dismiss = Button::new("dismiss")
+            .label(t!("instances.dismiss").to_string())
+            .ghost()
+            .on_click(cx.listener(move |_, _, _, cx| {
+                actions::dismiss_failure(&name);
+                cx.notify();
+            }));
+        v_flex()
+            .gap_3()
             .p_4()
-            .gap_4()
-            .child(header)
-            .child(facts)
-            .child(tabs)
-            .child(div().flex_1().min_h_0().child(body))
+            .rounded_lg()
+            .border_1()
+            .border_color(theme.danger.opacity(0.5))
+            .bg(theme.danger.opacity(0.08))
+            .child(
+                h_flex()
+                    .items_start()
+                    .gap_3()
+                    .child(Icon::new(IconName::TriangleAlert).text_color(theme.danger))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(title.to_string()),
+                            )
+                            .child(div().text_sm().child(explain)),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(time_of_day(failure.at)),
+                    ),
+            )
+            .children(suspect.map(|(_, _, line)| {
+                div()
+                    .p_3()
+                    .rounded_md()
+                    .bg(theme.background)
+                    .border_1()
+                    .border_color(theme.border)
+                    .font_family(theme.mono_font_family.clone())
+                    .text_xs()
+                    .text_color(theme.danger)
+                    .whitespace_normal()
+                    .child(line)
+            }))
+            .child(h_flex().gap_2().child(buttons).child(dismiss))
             .into_any_element()
     }
 
     fn render_mods(
         &mut self,
         inst: &Instance,
+        failure: Option<actions::LaunchFailure>,
         changing: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
-        let empty = (HashMap::new(), HashMap::new());
-        let updates = self.updates.as_ref().filter(|u| u.instance == inst.name);
+        let updates = self.updates();
+        let checked = updates.is_some();
+        let index = updates.map(|u| u.index.clone());
         let (newer, pinned_newer) = match updates {
-            Some(u) => (&u.newer, &u.pinned),
-            None => (&empty.0, &empty.1),
+            Some(u) => (u.newer.clone(), u.pinned.clone()),
+            None => (HashMap::new(), HashMap::new()),
         };
-        let update_all = (!newer.is_empty()).then(|| {
-            Button::new("update-all")
-                .icon(IconName::ArrowUp)
-                .label(t!("instances.update_all", count = newer.len()).to_string())
-                .outline()
-                .small()
-                .disabled(changing)
-                .on_click(
-                    cx.listener(|this, _, window, cx| this.preview_update(Vec::new(), window, cx)),
-                )
-        });
-        let current = inst.file.pack.as_ref().map(|p| p.version.clone());
-        let update_pack = updates
+        let current_pack = inst.file.pack.as_ref().map(|p| p.version.clone());
+        let pack = updates
             .and_then(|u| u.pack.as_ref())
             .filter(|p| p.pending)
-            .map(|p| {
-                let label = if current.as_deref() == Some(p.newest.as_str()) {
-                    t!("instances.pack_finish").to_string()
-                } else {
-                    t!("instances.pack_update", version = p.newest).to_string()
-                };
-                let version = p.newest.clone();
-                Button::new("update-pack")
-                    .icon(IconName::ArrowUp)
-                    .label(label)
-                    .outline()
-                    .small()
-                    .disabled(changing)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.preview_pack_update(version.clone(), window, cx)
-                    }))
-            });
-        let unmanaged = self
+            .cloned();
+        let failed_id = failure
+            .as_ref()
+            .and_then(|f| f.suspect.as_ref())
+            .map(|(id, _)| id.to_lowercase());
+
+        let mut page = v_flex().gap_4();
+        if let Some(f) = &failure {
+            page = page.child(self.render_failure(inst, f, cx));
+        }
+
+        if let Some(u) = self
             .unmanaged
             .get(&inst.name)
             .filter(|u| !u.is_empty())
-            .map(|u| {
-                let instance = inst.name.clone();
+            .cloned()
+        {
+            let instance = inst.name.clone();
+            page = page.child(
                 h_flex()
-                    .pb_2()
                     .gap_2()
                     .child(div().flex_1().min_w_0().child(Alert::info(
                         "unmanaged",
@@ -873,45 +1182,324 @@ impl Instances {
                         Button::new("adopt")
                             .label(t!("instances.adopt").to_string())
                             .outline()
-                            .small()
                             .disabled(changing)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 actions::adopt(&this.tasks, instance.clone(), cx)
                             })),
-                    )
-            });
-        let toolbar = (update_all.is_some() || update_pack.is_some()).then(|| {
-            h_flex()
-                .pb_2()
-                .gap_2()
-                .children(update_pack)
-                .children(update_all)
-        });
-        if inst.file.mods.is_empty() {
-            return v_flex()
-                .children(unmanaged)
-                .children(toolbar)
-                .child(
-                    Empty::new().header(
-                        EmptyHeader::new()
-                            .title(EmptyTitle::new().child(t!("instances.no_mods").to_string()))
-                            .description(
-                                EmptyDescription::new()
-                                    .child(t!("instances.no_mods_hint").to_string()),
+                    ),
+            );
+        }
+
+        if let Some(p) = pack {
+            let label = if current_pack.as_deref() == Some(p.newest.as_str()) {
+                t!("instances.pack_finish").to_string()
+            } else {
+                t!("instances.pack_update", version = p.newest).to_string()
+            };
+            let version = p.newest.clone();
+            page = page.child(
+                card(cx).child(card_row(
+                    t!("instances.pack_ready", name = p.name).to_string(),
+                    None,
+                    Button::new("update-pack")
+                        .label(label)
+                        .primary()
+                        .disabled(changing)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.preview_pack_update(version.clone(), window, cx)
+                        })),
+                    true,
+                    cx,
+                )),
+            );
+        }
+
+        if !newer.is_empty() {
+            let held = pinned_newer.len();
+            let mut hint = String::new();
+            if held > 0 {
+                hint.push_str(&t!("instances.held_back", count = held));
+                hint.push(' ');
+            }
+            hint.push_str(&t!("instances.backup_first"));
+            let ids: Vec<String> = inst
+                .file
+                .mods
+                .keys()
+                .filter(|id| newer.contains_key(&id.to_lowercase()))
+                .cloned()
+                .collect();
+            let instance = inst.name.clone();
+            page = page.child(
+                h_flex()
+                    .gap_4()
+                    .p_4()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .gap_1()
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child(
+                                t!("instances.updates_ready", count = newer.len()).to_string(),
+                            ))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(theme.muted_foreground)
+                                    .child(hint),
                             ),
+                    )
+                    .child(
+                        Button::new("review-updates")
+                            .label(t!("instances.review_changes").to_string())
+                            .outline()
+                            .disabled(changing)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.preview_update(Vec::new(), window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("update-all")
+                            .label(t!("instances.update_n", count = newer.len()).to_string())
+                            .primary()
+                            .disabled(changing)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                actions::update(&this.tasks, instance.clone(), ids.clone(), cx)
+                            })),
+                    ),
+            );
+        }
+
+        page = page.child(
+            h_flex()
+                .gap_2()
+                .child(
+                    div().flex_1().max_w(px(420.)).child(
+                        Input::new(&self.filter)
+                            .prefix(Icon::new(IconName::Search).text_color(theme.muted_foreground))
+                            .cleanable(true),
                     ),
                 )
-                .into_any_element();
-        }
-        let rows = inst.file.mods.iter().enumerate().map(|(i, (id, m))| {
-            let instance = inst.name.clone();
-            let newer = newer.get(&id.to_lowercase()).cloned();
-            let pinned_newer = pinned_newer.get(&id.to_lowercase()).cloned();
-            let update = {
-                let id = id.clone();
-                cx.listener(move |this, _, window, cx| {
-                    this.preview_update(vec![id.clone()], window, cx)
+                .child(div().flex_1())
+                .child(
+                    Button::new("check-updates")
+                        .label(t!("instances.check_updates").to_string())
+                        .outline()
+                        .loading(self.checking)
+                        .disabled(self.checking)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.check_updates(cx);
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("add-mods")
+                        .icon(IconName::Plus)
+                        .label(t!("instances.add_mods").to_string())
+                        .outline()
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(Go::Discover))),
+                ),
+        );
+
+        let query = self.filter.read(cx).value().to_lowercase();
+        let release = |id: &str, version: &str| {
+            index.as_ref().and_then(|ix| {
+                ix.listing(id)
+                    .and_then(|l| l.releases.iter().find(|r| r.version == version).cloned())
+            })
+        };
+        let display_name = |id: &str| {
+            index
+                .as_ref()
+                .and_then(|ix| ix.listing(id))
+                .map_or_else(|| id.to_string(), |l| l.name().to_string())
+        };
+        let shown: Vec<(String, _)> = inst
+            .file
+            .mods
+            .iter()
+            .filter(|(id, _)| {
+                query.is_empty()
+                    || id.to_lowercase().contains(&query)
+                    || display_name(id).to_lowercase().contains(&query)
+            })
+            .map(|(id, m)| (id.clone(), m.clone()))
+            .collect();
+        let tile = |failed: bool| {
+            h_flex()
+                .size(px(36.))
+                .flex_none()
+                .justify_center()
+                .rounded_md()
+                .bg(theme.secondary)
+                .text_color(if failed {
+                    theme.danger
+                } else {
+                    theme.muted_foreground
                 })
+                .child(Icon::new(IconName::Package))
+        };
+        let row = |first: bool| {
+            h_flex()
+                .gap_3()
+                .px_4()
+                .py_3()
+                .when(!first, |r| r.border_t_1().border_color(theme.border))
+        };
+
+        // Mods with a newer release first, in their own card.
+        let (with_update, rest): (Vec<_>, Vec<_>) = shown.into_iter().partition(|(id, _)| {
+            let id = id.to_lowercase();
+            newer.contains_key(&id) || pinned_newer.contains_key(&id)
+        });
+        if !with_update.is_empty() {
+            let mut rows = Vec::new();
+            for (i, (id, m)) in with_update.iter().enumerate() {
+                let key = id.to_lowercase();
+                let (to, pinned) = match newer.get(&key) {
+                    Some(v) => (v.clone(), false),
+                    None => (pinned_newer[&key].clone(), true),
+                };
+                let subtitle = if pinned {
+                    h_flex().child(t!("instances.pinned_at", version = m.version).to_string())
+                } else {
+                    let date = release(id, &to).and_then(|r| r.release_date);
+                    let id = id.clone();
+                    h_flex()
+                        .gap_1()
+                        .children(date.map(|d| {
+                            let day = d.get(..10).unwrap_or(&d).to_string();
+                            format!("{} ·", t!("instances.released", date = day))
+                        }))
+                        .child(
+                            Button::new(("whats-new", i))
+                                .label(t!("instances.whats_new").to_string())
+                                .link()
+                                .small()
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.emit(Go::Mod {
+                                        id: id.clone(),
+                                        changelog: true,
+                                    })
+                                })),
+                        )
+                };
+                let action = if pinned {
+                    let (instance, id) = (inst.name.clone(), id.clone());
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Tag::secondary()
+                                .outline()
+                                .rounded_full()
+                                .child(t!("instances.pinned").to_string()),
+                        )
+                        .child(
+                            Button::new(("unpin", i))
+                                .label(t!("instances.unpin").to_string())
+                                .outline()
+                                .disabled(changing)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    actions::set_flag(
+                                        &this.tasks,
+                                        instance.clone(),
+                                        id.clone(),
+                                        Flag::Unpin,
+                                        cx,
+                                    )
+                                })),
+                        )
+                        .into_any_element()
+                } else {
+                    let id = id.clone();
+                    Button::new(("update", i))
+                        .label(t!("instances.update").to_string())
+                        .outline()
+                        .disabled(changing)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.preview_update(vec![id.clone()], window, cx)
+                        }))
+                        .into_any_element()
+                };
+                rows.push(
+                    row(i == 0)
+                        .child(tile(false))
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(display_name(id)),
+                                )
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(theme.muted_foreground)
+                                        .child(subtitle),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .w(px(170.))
+                                .gap_2()
+                                .child(m.version.clone())
+                                .child(Icon::new(IconName::ArrowRight).small())
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child(to)),
+                        )
+                        .child(action),
+                );
+            }
+            page = page.child(card(cx).children(rows));
+        }
+
+        let mut table = card(cx);
+        let mut first = true;
+        if with_update.is_empty() {
+            table = table.child(
+                h_flex()
+                    .px_4()
+                    .py_2()
+                    .gap_3()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(div().flex_1().child(t!("instances.col_mod").to_string()))
+                    .child(
+                        div()
+                            .w(px(120.))
+                            .child(t!("instances.col_version").to_string()),
+                    )
+                    .child(
+                        div()
+                            .w(px(170.))
+                            .text_right()
+                            .child(t!("instances.col_controls").to_string()),
+                    ),
+            );
+        }
+        for (i, (id, m)) in rest.iter().enumerate() {
+            let instance = inst.name.clone();
+            let failed = failed_id.as_deref() == Some(id.to_lowercase().as_str());
+            let needs = release(id, &m.version)
+                .and_then(|r| r.loader)
+                .map(|b| t!("instances.needs_loader", loader = b.id, version = b.min).to_string());
+            let subtitle = if failed {
+                m.version.clone()
+            } else if failure.is_some() {
+                t!("instances.loaded_fine").to_string()
+            } else if let Some(needs) = needs {
+                needs
+            } else if m.dependency {
+                t!("instances.dependency").to_string()
+            } else if checked {
+                t!("instances.up_to_date").to_string()
+            } else {
+                String::new()
             };
             let toggle = {
                 let (instance, id) = (instance.clone(), id.clone());
@@ -933,92 +1521,163 @@ impl Instances {
                     actions::remove(&this.tasks, instance.clone(), id.clone(), cx)
                 })
             };
+            table = table.child(
+                row(first)
+                    .child(tile(failed))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(display_name(id)),
+                                    )
+                                    .children(failed.then(|| {
+                                        Tag::danger()
+                                            .outline()
+                                            .rounded_full()
+                                            .small()
+                                            .child(t!("instances.failed_last").to_string())
+                                    }))
+                                    .children(m.copy.then(|| {
+                                        Tag::warning()
+                                            .outline()
+                                            .rounded_full()
+                                            .small()
+                                            .child(t!("instances.own_copy").to_string())
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(theme.muted_foreground)
+                                    .child(subtitle),
+                            ),
+                    )
+                    .child(div().w(px(120.)).child(m.version.clone()))
+                    .child(
+                        h_flex()
+                            .w(px(170.))
+                            .gap_1()
+                            .justify_end()
+                            .child(
+                                Switch::new(("enabled", i))
+                                    .checked(m.enabled)
+                                    .disabled(changing)
+                                    .tooltip(t!("instances.enabled").to_string())
+                                    .on_click(toggle),
+                            )
+                            .child(
+                                Button::new(("pin", i))
+                                    .icon(IconName::Pin)
+                                    .ghost()
+                                    .small()
+                                    .selected(m.pinned)
+                                    .disabled(changing)
+                                    .tooltip(if m.pinned {
+                                        t!("instances.unpin").to_string()
+                                    } else {
+                                        t!("instances.pin").to_string()
+                                    })
+                                    .on_click(pin),
+                            )
+                            .child(
+                                Button::new(("remove", i))
+                                    .icon(IconName::Trash)
+                                    .ghost()
+                                    .small()
+                                    .disabled(changing)
+                                    .tooltip(t!("instances.remove").to_string())
+                                    .on_click(remove),
+                            ),
+                    ),
+            );
+            first = false;
+        }
+        // The loader, which ksamods installs and keeps by itself.
+        if let Some(l) = &inst.file.loader {
+            let needed_by: Vec<String> = inst
+                .file
+                .mods
+                .iter()
+                .filter(|(id, m)| {
+                    m.enabled
+                        && release(id, &m.version)
+                            .and_then(|r| r.loader)
+                            .is_some_and(|b| b.id.eq_ignore_ascii_case(&l.id))
+                })
+                .map(|(id, _)| display_name(id))
+                .collect();
+            let why = if needed_by.is_empty() {
+                t!("instances.loader_default").to_string()
+            } else {
+                t!("instances.loader_for", mods = needed_by.join(", ")).to_string()
+            };
+            table = table.child(
+                row(first)
+                    .child(tile(false))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(display_name(&l.id)),
+                                    )
+                                    .child(
+                                        Tag::secondary()
+                                            .outline()
+                                            .rounded_full()
+                                            .small()
+                                            .child(t!("instances.loader_tag").to_string()),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(theme.muted_foreground)
+                                    .child(why),
+                            ),
+                    )
+                    .child(div().w(px(120.)).child(l.version.clone()))
+                    .child(
+                        div()
+                            .w(px(170.))
+                            .text_right()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(t!("instances.managed").to_string()),
+                    ),
+            );
+        }
+        if !rest.is_empty() || inst.file.loader.is_some() {
+            page = page.child(table);
+        }
+
+        page.child(
             h_flex()
+                .id("browse-discover")
                 .gap_3()
-                .py_2()
-                .border_b_1()
+                .p_4()
+                .rounded_lg()
+                .border_1()
+                .border_dashed()
                 .border_color(theme.border)
-                .child(
-                    h_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_2()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child(id.clone()))
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(theme.muted_foreground)
-                                .child(m.version.clone()),
-                        )
-                        .children(m.dependency.then(|| {
-                            Tag::secondary()
-                                .small()
-                                .child(t!("instances.dependency").to_string())
-                        }))
-                        .children(m.copy.then(|| {
-                            Tag::warning()
-                                .small()
-                                .child(t!("instances.own_copy").to_string())
-                        }))
-                        .children(newer.clone().map(|v| {
-                            Tag::info()
-                                .small()
-                                .child(t!("instances.update_to", version = v).to_string())
-                        }))
-                        .children(pinned_newer.map(|v| {
-                            Tag::secondary()
-                                .small()
-                                .child(t!("instances.pinned_newer", version = v).to_string())
-                        })),
-                )
-                .children(newer.map(|_| {
-                    Button::new(("update", i))
-                        .icon(IconName::ArrowUp)
-                        .ghost()
-                        .small()
-                        .disabled(changing)
-                        .tooltip(t!("instances.update").to_string())
-                        .on_click(update)
-                }))
-                .child(
-                    Switch::new(("enabled", i))
-                        .checked(m.enabled)
-                        .disabled(changing)
-                        .tooltip(t!("instances.enabled").to_string())
-                        .on_click(toggle),
-                )
-                .child(
-                    Button::new(("pin", i))
-                        .icon(IconName::Pin)
-                        .ghost()
-                        .small()
-                        .selected(m.pinned)
-                        .disabled(changing)
-                        .tooltip(if m.pinned {
-                            t!("instances.unpin").to_string()
-                        } else {
-                            t!("instances.pin").to_string()
-                        })
-                        .on_click(pin),
-                )
-                .child(
-                    Button::new(("remove", i))
-                        .icon(IconName::Trash)
-                        .ghost()
-                        .small()
-                        .disabled(changing)
-                        .tooltip(t!("instances.remove").to_string())
-                        .on_click(remove),
-                )
-        });
-        v_flex()
-            .id("mods")
-            .size_full()
-            .children(unmanaged)
-            .children(toolbar)
-            .children(rows)
-            .overflow_y_scrollbar()
-            .into_any_element()
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.secondary))
+                .child(Icon::new(IconName::Compass).text_color(theme.muted_foreground))
+                .child(t!("instances.browse_more", name = inst.name).to_string())
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(Go::Discover))),
+        )
+        .into_any_element()
     }
 
     fn render_logs(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -1026,62 +1685,509 @@ impl Instances {
         let Some(logs) = &self.logs else {
             return div().into_any_element();
         };
-        let section = |title: String, log: &Option<(PathBuf, String)>| {
-            v_flex()
-                .gap_1()
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-                        .children(log.as_ref().map(|(path, _)| {
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(path.display().to_string())
-                        })),
-                )
-                .child(
-                    v_flex()
-                        .p_2()
-                        .rounded_md()
-                        .bg(theme.muted)
-                        .font_family(theme.mono_font_family.clone())
-                        .text_xs()
-                        .map(|this| match log {
-                            Some((_, text)) if !text.trim().is_empty() => {
-                                this.children(log_lines(text, &theme))
-                            }
-                            _ => this.child(t!("instances.log_empty").to_string()),
-                        }),
-                )
+        let source = self.log_source;
+        let file = match source {
+            LogSource::Loader => logs.output.clone(),
+            LogSource::Game => logs.game.clone(),
         };
+        let text = file.as_ref().map(|f| f.text.clone()).unwrap_or_default();
+        let lines = leveled(&text);
+        let count = |l: Option<Level>| {
+            lines
+                .iter()
+                .filter(|(_, own, _)| own.is_some() && (l.is_none() || *own == l))
+                .count()
+        };
+        let query = self.log_search.read(cx).value().to_lowercase();
+        let level = self.log_level;
+        let shown: Vec<&str> = lines
+            .iter()
+            .filter(|(_, _, shows)| level.is_none_or(|l| *shows == l))
+            .map(|(line, _, _)| *line)
+            .filter(|line| query.is_empty() || line.to_lowercase().contains(&query))
+            .collect();
+
+        let chips = [
+            (None, t!("instances.log_all")),
+            (Some(Level::Info), t!("instances.log_info")),
+            (Some(Level::Warn), t!("instances.log_warnings")),
+            (Some(Level::Debug), t!("instances.log_debug")),
+            (Some(Level::Error), t!("instances.log_errors")),
+        ];
+        let chip_row = h_flex()
+            .gap_2()
+            .flex_wrap()
+            .children(chips.into_iter().enumerate().map(|(i, (l, label))| {
+                let n = count(l);
+                let picked = level == l;
+                chip(("level", i), format!("{label} {n}"), picked, cx)
+                    .when(!picked && l.is_some() && n == 0, |c| {
+                        c.text_color(theme.muted_foreground)
+                    })
+                    .when(!picked && l == Some(Level::Warn) && n > 0, |c| {
+                        c.text_color(theme.warning)
+                    })
+                    .when(!picked && l == Some(Level::Error) && n > 0, |c| {
+                        c.text_color(theme.danger)
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.log_level = l;
+                        cx.notify();
+                    }))
+            }))
+            .child(div().flex_1())
+            .child(
+                div().w(px(240.)).child(
+                    Input::new(&self.log_search)
+                        .prefix(Icon::new(IconName::Search).text_color(theme.muted_foreground))
+                        .cleanable(true),
+                ),
+            );
+
+        let file_name = file.as_ref().and_then(|f| f.path.file_name()).map_or_else(
+            || match source {
+                LogSource::Loader => t!("instances.log_loader").to_string(),
+                LogSource::Game => t!("instances.log_game").to_string(),
+            },
+            |n| n.to_string_lossy().into_owned(),
+        );
+        let when = file.as_ref().and_then(|f| f.modified).map(|at| {
+            format!(
+                "{} · {} {}",
+                t!("instances.last_launch"),
+                ago_text(at).to_lowercase(),
+                time_of_day(at)
+            )
+        });
+        let this = cx.entity().downgrade();
+        let pick_source = Button::new("log-source")
+            .label(file_name)
+            .ghost()
+            .small()
+            .dropdown_caret(true)
+            .dropdown_menu(move |menu, _, _| {
+                let pick = |s: LogSource| {
+                    let this = this.clone();
+                    move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                        let _ = this.update(cx, |this, cx| {
+                            this.log_source = s;
+                            cx.notify();
+                        });
+                    }
+                };
+                menu.item(
+                    PopupMenuItem::new(t!("instances.log_loader").to_string())
+                        .checked(source == LogSource::Loader)
+                        .on_click(pick(LogSource::Loader)),
+                )
+                .item(
+                    PopupMenuItem::new(t!("instances.log_game").to_string())
+                        .checked(source == LogSource::Game)
+                        .on_click(pick(LogSource::Game)),
+                )
+            });
+        let copied = shown.join("\n");
+        let tools = h_flex()
+            .gap_2()
+            .flex_wrap()
+            .text_sm()
+            .text_color(theme.muted_foreground)
+            .children(when)
+            .child(pick_source)
+            .child(div().flex_1())
+            .child(
+                Checkbox::new("follow")
+                    .label(t!("instances.follow").to_string())
+                    .checked(self.follow.is_some())
+                    .on_click(cx.listener(|this, on: &bool, _, cx| this.set_follow(*on, cx))),
+            )
+            .child(
+                Button::new("copy-log")
+                    .icon(IconName::Copy)
+                    .label(t!("instances.copy").to_string())
+                    .outline()
+                    .small()
+                    .on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))
+                    }),
+            )
+            .children(file.as_ref().map(|f| {
+                let path = f.path.clone();
+                Button::new("open-log-file")
+                    .icon(IconName::FolderOpen)
+                    .label(t!("instances.open_file").to_string())
+                    .outline()
+                    .small()
+                    .on_click(move |_, _, cx| cx.open_with_system(&path))
+            }))
+            .child(
+                Button::new("reload-log")
+                    .icon(IconName::RefreshCw)
+                    .label(t!("discover.reload").to_string())
+                    .outline()
+                    .small()
+                    .on_click(cx.listener(|this, _, _, cx| this.load_logs(cx))),
+            );
+
+        let body = v_flex()
+            .p_4()
+            .rounded_lg()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.secondary.opacity(0.4))
+            .font_family(theme.mono_font_family.clone())
+            .text_sm()
+            .map(|this| {
+                if text.trim().is_empty() {
+                    this.child(t!("instances.log_empty").to_string())
+                } else if shown.is_empty() {
+                    this.child(t!("instances.log_no_match").to_string())
+                } else {
+                    this.children(log_lines(&shown, &theme))
+                }
+            });
         v_flex()
-            .id("logs")
-            .size_full()
+            .gap_3()
+            .child(chip_row)
+            .child(tools)
+            .child(body)
+            .into_any_element()
+    }
+
+    fn render_backups(
+        &mut self,
+        instance: &str,
+        changing: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let days = prefs::get(cx).backups_days();
+        let kept = if days == 0 {
+            t!("instances.kept_forever").to_string()
+        } else {
+            t!("instances.kept_days", count = days).to_string()
+        };
+        let top = h_flex()
             .gap_4()
             .child(
-                h_flex().child(
-                    Button::new("refresh-logs")
-                        .icon(IconName::RefreshCw)
-                        .label(t!("discover.reload").to_string())
-                        .ghost()
-                        .small()
-                        .on_click(cx.listener(|this, _, _, cx| this.load_logs(cx))),
-                ),
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("{} {kept}", t!("instances.backups_made"))),
             )
-            .child(section(
-                t!("instances.log_loader").to_string(),
-                &logs.output,
+            .child({
+                let instance = instance.to_string();
+                Button::new("backup-now")
+                    .flex_none()
+                    .icon(IconName::Plus)
+                    .label(t!("instances.backup_now").to_string())
+                    .primary()
+                    .disabled(changing)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        actions::backup_now(&this.tasks, instance.clone(), cx)
+                    }))
+            });
+        let backups = self
+            .backups
+            .as_ref()
+            .filter(|(i, _)| i == instance)
+            .map(|(_, b)| b.clone());
+        let Some(backups) = backups else {
+            return v_flex().gap_4().child(top).into_any_element();
+        };
+        if backups.is_empty() {
+            return v_flex()
+                .gap_4()
+                .child(top)
+                .child(
+                    Empty::new().header(
+                        EmptyHeader::new()
+                            .title(EmptyTitle::new().child(t!("instances.no_backups").to_string()))
+                            .description(
+                                EmptyDescription::new()
+                                    .child(t!("instances.no_backups_hint").to_string()),
+                            ),
+                    ),
+                )
+                .into_any_element();
+        }
+        let header = h_flex()
+            .px_4()
+            .py_2()
+            .gap_3()
+            .text_sm()
+            .text_color(theme.muted_foreground)
+            .child(div().flex_1().child(t!("instances.col_backup").to_string()))
+            .child(
+                div()
+                    .w(px(130.))
+                    .child(t!("instances.col_contains").to_string()),
+            )
+            .child(div().w(px(70.)).child(t!("instances.col_size").to_string()))
+            .child(div().w(px(176.)));
+        let rows: Vec<_> = backups
+            .into_iter()
+            .enumerate()
+            .map(|(i, (b, folders))| {
+                let reason = match b.reason.as_str() {
+                    "update" => t!("backup.reason_update"),
+                    "pack-update" => t!("backup.reason_pack_update"),
+                    "remove" => t!("backup.reason_remove"),
+                    "loader" => t!("backup.reason_loader"),
+                    "restore" => t!("backup.reason_restore"),
+                    "manual" => t!("backup.reason_manual"),
+                    other => other.to_string().into(),
+                };
+                let mut contains = vec![t!("instances.contains_mod_list").to_string()];
+                contains.extend(folders.iter().map(|f| match *f {
+                    "saves" => t!("instances.contains_saves").to_string(),
+                    _ => t!("instances.contains_vehicles").to_string(),
+                }));
+                let (restore_name, delete_name) = (b.name.clone(), b.name.clone());
+                let folder = b.path.parent().map(Path::to_path_buf);
+                let instance = instance.to_string();
+                h_flex()
+                    .gap_3()
+                    .px_4()
+                    .py_3()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(reason.to_string()),
+                            )
+                            .child(
+                                div()
+                                    .font_family(theme.mono_font_family.clone())
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(format!(
+                                        "{} · {}",
+                                        b.name,
+                                        ago_text(b.created_at).to_lowercase()
+                                    )),
+                            ),
+                    )
+                    .child(div().w(px(130.)).child(contains.join(", ")))
+                    .child(div().w(px(70.)).child(ksamods_ops::size_text(b.size)))
+                    .child(
+                        h_flex()
+                            .w(px(176.))
+                            .gap_1()
+                            .justify_end()
+                            .child(
+                                Button::new(("restore", i))
+                                    .icon(IconName::RotateCcw)
+                                    .label(t!("instances.restore").to_string())
+                                    .outline()
+                                    .disabled(changing)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.preview_restore(restore_name.clone(), window, cx)
+                                    })),
+                            )
+                            .children(folder.map(|dir| {
+                                Button::new(("backup-folder", i))
+                                    .icon(IconName::Folder)
+                                    .ghost()
+                                    .tooltip(t!("instances.open_backups_folder").to_string())
+                                    .on_click(move |_, _, cx| cx.open_with_system(&dir))
+                            }))
+                            .child(
+                                Button::new(("delete-backup", i))
+                                    .icon(IconName::Trash)
+                                    .ghost()
+                                    .disabled(changing)
+                                    .tooltip(t!("instances.delete_backup").to_string())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        actions::delete_backup(
+                                            &this.tasks,
+                                            instance.clone(),
+                                            delete_name.clone(),
+                                            cx,
+                                        )
+                                    })),
+                            ),
+                    )
+            })
+            .collect();
+        v_flex()
+            .gap_4()
+            .child(top)
+            .child(card(cx).child(header).children(rows))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(t!("instances.restore_hint").to_string()),
+            )
+            .into_any_element()
+    }
+
+    fn render_launch(
+        &mut self,
+        inst: &Instance,
+        changing: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let pin = inst.file.loader.clone();
+        let index = self.updates().map(|u| u.index.clone());
+        // The pinned loader's releases, newest first, to pin another one.
+        let versions: Vec<String> = pin
+            .as_ref()
+            .and_then(|p| index.as_ref()?.listing(&p.id).cloned())
+            .map(|l| {
+                let mut v: Vec<_> = l
+                    .releases
+                    .iter()
+                    .filter(|r| !r.yanked)
+                    .filter_map(|r| {
+                        Some((
+                            ksamods_ops::ksamods_core::semver::Version::parse(&r.version).ok()?,
+                            r.version.clone(),
+                        ))
+                    })
+                    .collect();
+                v.sort_by(|a, b| b.0.cmp(&a.0));
+                v.into_iter().map(|(_, s)| s).take(10).collect()
+            })
+            .unwrap_or_default();
+        let loader_label = match &pin {
+            Some(p) => format!("{} {}", p.id, p.version),
+            None => t!("instances.loader_automatic").to_string(),
+        };
+        let loader_id = pin.as_ref().map_or_else(
+            || t!("instances.loader_generic").to_string(),
+            |p| p.id.clone(),
+        );
+        let tasks = self.tasks.clone();
+        let instance = inst.name.clone();
+        let loader_menu = Button::new("loader")
+            .outline()
+            .label(loader_label)
+            .dropdown_caret(true)
+            .disabled(changing)
+            .dropdown_menu(move |menu, _, _| {
+                let set = |p: Option<(String, String)>| {
+                    let (tasks, instance) = (tasks.clone(), instance.clone());
+                    move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                        actions::set_loader(&tasks, instance.clone(), p.clone(), cx)
+                    }
+                };
+                let menu = menu.item(
+                    PopupMenuItem::new(t!("instances.loader_automatic").to_string())
+                        .checked(pin.is_none())
+                        .on_click(set(None)),
+                );
+                let id = pin.as_ref().map(|p| p.id.clone()).unwrap_or_default();
+                versions.iter().fold(menu, |menu, v| {
+                    let on = pin.as_ref().is_some_and(|p| &p.version == v);
+                    menu.item(
+                        PopupMenuItem::new(format!("{id} {v}"))
+                            .checked(on)
+                            .on_click(set(Some((id.clone(), v.clone())))),
+                    )
+                })
+            });
+
+        let launch = card(cx)
+            .child(card_row(
+                t!("instances.mod_loader").to_string(),
+                Some(
+                    t!("instances.mod_loader_hint", loader = loader_id)
+                        .to_string()
+                        .into(),
+                ),
+                loader_menu,
+                true,
+                cx,
             ))
-            .child(section(t!("instances.log_game").to_string(), &logs.game))
-            .overflow_y_scrollbar()
+            .child(
+                v_flex()
+                    .gap_1()
+                    .px_4()
+                    .py_3()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .child(t!("instances.launch_args").to_string())
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(t!("instances.launch_args_hint").to_string()),
+                    )
+                    .child(
+                        div()
+                            .pt_2()
+                            .font_family(theme.mono_font_family.clone())
+                            .child(Input::new(&self.args).disabled(changing)),
+                    ),
+            );
+
+        let name = inst.name.clone();
+        let manage = card(cx)
+            .child(card_row(
+                t!("instances.duplicate").to_string(),
+                Some(t!("instances.duplicate_hint").to_string().into()),
+                Button::new("duplicate")
+                    .label(t!("instances.duplicate_button").to_string())
+                    .outline()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        actions::duplicate(&this.tasks, name.clone(), cx)
+                    })),
+                true,
+                cx,
+            ))
+            .child(card_row(
+                t!("instances.export_list").to_string(),
+                Some(t!("instances.export_hint").to_string().into()),
+                Button::new("export")
+                    .icon(IconName::FileOutput)
+                    .label(t!("instances.export_button").to_string())
+                    .outline()
+                    .on_click(cx.listener(|this, _, window, cx| this.export(window, cx))),
+                false,
+                cx,
+            ))
+            .child(card_row(
+                t!("instances.delete_named", name = inst.name).to_string(),
+                Some(t!("instances.delete_hint").to_string().into()),
+                Button::new("delete")
+                    .label(t!("instances.delete_button").to_string())
+                    .danger()
+                    .outline()
+                    .disabled(changing)
+                    .on_click(cx.listener(|this, _, window, cx| this.ask_delete(window, cx))),
+                false,
+                cx,
+            ));
+
+        v_flex()
+            .gap_6()
+            .child(launch)
+            .child(
+                v_flex()
+                    .gap_2()
+                    .child(section_label(
+                        t!("instances.section_instance").to_string(),
+                        cx,
+                    ))
+                    .child(manage),
+            )
             .into_any_element()
     }
 }
 
 impl Render for Instances {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let detail = self.render_detail(cx);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let detail = self.render_detail(window, cx);
         v_flex()
             .size_full()
             .children(
@@ -1094,10 +2200,34 @@ impl Render for Instances {
                     .flex_1()
                     .min_h_0()
                     .items_start()
-                    .child(self.render_sidebar(cx))
+                    .child(self.render_list(cx))
                     .child(detail),
             )
     }
+}
+
+/// "21:31" in UTC.
+// ponytail: std has no local UTC offset; chrono or time would add a
+// dependency, so this shows UTC until one is approved.
+fn time_of_day(at: u64) -> String {
+    let secs = at % 86_400;
+    format!("{:02}:{:02}", secs / 3600, secs % 3600 / 60)
+}
+
+/// Each line, the level it has itself (none for a continuation), and the
+/// level it shows with (a continuation keeps the one before). Lines with no
+/// level count as info.
+fn leveled(text: &str) -> Vec<(&str, Option<Level>, Level)> {
+    let mut last = Level::Info;
+    text.lines()
+        .map(|line| {
+            let (_, own, _) = parse_line(line);
+            let own = own.map(|l| if l == Level::Plain { Level::Info } else { l });
+            let shows = own.unwrap_or(last);
+            last = shows;
+            (line, own, shows)
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1156,9 +2286,10 @@ fn parse_line(line: &str) -> (Option<&str>, Option<Level>, &str) {
 
 /// The log's lines, each coloured by its level; a continuation line keeps
 /// the colour of the line it continues.
-fn log_lines(text: &str, theme: &gpui_kit::component::Theme) -> Vec<AnyElement> {
+fn log_lines(lines: &[&str], theme: &gpui_kit::component::Theme) -> Vec<AnyElement> {
     let mut last = Level::Plain;
-    text.lines()
+    lines
+        .iter()
         .map(|line| {
             let (time, level, message) = parse_line(line);
             let tag = level.map(|l| match l {
@@ -1182,14 +2313,14 @@ fn log_lines(text: &str, theme: &gpui_kit::component::Theme) -> Vec<AnyElement> 
                 .py(px(1.))
                 .child(
                     div()
-                        .w(px(56.))
+                        .w(px(72.))
                         .flex_none()
                         .text_color(theme.muted_foreground)
                         .child(time.unwrap_or("").to_string()),
                 )
                 .child(
                     div()
-                        .w(px(40.))
+                        .w(px(52.))
                         .flex_none()
                         .font_weight(FontWeight::SEMIBOLD)
                         .children(tag.map(|(t, c)| div().text_color(c).child(t))),

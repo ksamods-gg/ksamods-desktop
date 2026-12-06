@@ -112,6 +112,13 @@ impl Shell {
             ),
             cx.observe(&tasks, |_, _, cx| cx.notify()),
             cx.observe(&instances, |_, _, cx| cx.notify()),
+            cx.subscribe(&instances, |this, _, go: &instances::Go, cx| {
+                if let instances::Go::Mod { id, changelog } = go {
+                    this.discover.update(cx, |d, cx| d.show(id, *changelog, cx));
+                }
+                this.page = Page::Discover;
+                cx.notify();
+            }),
             cx.observe_global::<self_update::Updates>(|_, cx| cx.notify()),
             // "System" follows the OS, also when it changes.
             cx.observe_window_appearance(window, |_, window, cx| {
@@ -191,7 +198,7 @@ impl Shell {
             || t!("shell.loader_auto").to_string(),
             |l| format!("{} {}", l.id, l.version),
         );
-        let mods = t!("shell.mods", count = inst.file.mods.len()).to_string();
+        let mods = crate::ui::mod_count(inst.file.mods.len());
         let tasks = self.tasks.read(cx);
         let playing = tasks.is_running(&actions::launch_key(&name));
         let busy = tasks.running_for(&actions::mods_key(&name));

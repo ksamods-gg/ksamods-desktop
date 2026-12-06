@@ -59,3 +59,29 @@ pub fn set_args(name: &str, args: &[String]) -> Result<(), Reported> {
     }
     Ok(())
 }
+
+/// `pin` is `<loader>@<version>`; none lets each launch pick.
+pub fn set_loader(name: &str, pin: Option<&str>) -> Result<(), Reported> {
+    let pin = match pin {
+        None => None,
+        Some(p) => Some(
+            p.split_once('@')
+                .filter(|(id, v)| !id.is_empty() && !v.is_empty())
+                .ok_or_else(|| crate::setup::fail(t!("launch.bad_loader_pin", pin = p)))?,
+        ),
+    };
+    let name = launch::set_loader(name, pin).map_err(ops_failed)?;
+    match pin {
+        Some((id, version)) => println!(
+            "{}",
+            t!(
+                "launch.loader_pinned_to",
+                name = name,
+                loader = id,
+                version = version
+            )
+        ),
+        None => println!("{}", t!("launch.loader_auto", name = name)),
+    }
+    Ok(())
+}

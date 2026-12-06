@@ -204,38 +204,79 @@ impl Library {
     /// link can't be made. Returns `instance/mod` for each mod whose store
     /// entry is gone; those are left alone (reinstall them).
     fn relink(&self) -> Vec<String> {
-        let mut missing = Vec::new();
         let Ok((instances, _)) = self.instances() else {
-            return missing;
+            return Vec::new();
         };
+        instances
+            .iter()
+            .flat_map(|i| self.relink_instance(i))
+            .collect()
+    }
+
+    /// Links each of the instance's mods to its store entry, or copies it
+    /// when linking fails. Returns `<instance>/<mod>` for entries missing
+    /// from the store.
+    fn relink_instance(&self, instance: &Instance) -> Vec<String> {
+        let mut missing = Vec::new();
         let store = self.store_dir();
-        for instance in instances {
-            for (id, entry) in instance.file.mods.iter().filter(|(_, m)| !m.copy) {
-                let from = mod_store::entry_dir(&store, id, &entry.version, &entry.sha256);
-                if !from.is_dir() {
-                    tracing::warn!(
-                        instance = instance.name,
-                        mod_id = id,
-                        "store entry gone; not relinked"
-                    );
+        for (id, entry) in instance.file.mods.iter().filter(|(_, m)| !m.copy) {
+            let from = mod_store::entry_dir(&store, id, &entry.version, &entry.sha256);
+            if !from.is_dir() {
+                tracing::warn!(
+                    instance = instance.name,
+                    mod_id = id,
+                    "store entry gone; not relinked"
+                );
+                missing.push(format!("{}/{id}", instance.name));
+                continue;
+            }
+            let dir = instance.dir.join("mods").join(id);
+            // A junction or symlink is removed as a link; it never
+            // follows into the old store.
+            if dir.symlink_metadata().is_ok() {
+                let _ = fs::remove_dir(&dir).or_else(|_| fs::remove_file(&dir));
+            }
+            if let Err(error) = mod_store::link_dir(&from, &dir) {
+                tracing::warn!(%error, mod_id = id, "couldn't link; making a private copy");
+                if mod_store::copy_dir(&from, &dir).is_err() {
                     missing.push(format!("{}/{id}", instance.name));
-                    continue;
-                }
-                let dir = instance.dir.join("mods").join(id);
-                // A junction or symlink is removed as a link; it never
-                // follows into the old store.
-                if dir.symlink_metadata().is_ok() {
-                    let _ = fs::remove_dir(&dir).or_else(|_| fs::remove_file(&dir));
-                }
-                if let Err(error) = mod_store::link_dir(&from, &dir) {
-                    tracing::warn!(%error, mod_id = id, "couldn't link; making a private copy");
-                    if mod_store::copy_dir(&from, &dir).is_err() {
-                        missing.push(format!("{}/{id}", instance.name));
-                    }
                 }
             }
         }
         missing
+    }
+
+    /// A new instance `to` with `from`'s mods (same versions and flags),
+    /// saves, vehicles and settings; its playtime starts at zero. Returns it
+    /// and the mods that couldn't be linked (see [`Library::move_to`]).
+    pub fn duplicate(
+        &self,
+        lock: &LibraryLock,
+        from: &str,
+        to: &str,
+    ) -> Result<(Instance, Vec<String>), Error> {
+        let source = self.instance(from)?;
+        let mut instance = self.create(lock, to)?;
+        let copied = (|| {
+            copy_tree(&source.dir, &instance.dir).map_err(Error::io(&instance.dir))?;
+            // The game's logs (`Logs`, see ksamods_game::logs) belong to the
+            // sessions played in the original.
+            let _ = fs::remove_dir_all(instance.dir.join("Logs"));
+            let mut file = source.file.clone();
+            file.created_at = now();
+            file.playtime_secs = 0;
+            file.last_played = None;
+            file.session = None;
+            file.save(&instance.dir.join(instance::FILE_NAME))?;
+            instance.file = file;
+            Ok(())
+        })();
+        if let Err(error) = copied {
+            let _ = fs::remove_dir_all(&instance.dir);
+            return Err(error);
+        }
+        let missing = self.relink_instance(&instance);
+        Ok((instance, missing))
     }
 
     /// Saves flag changes (enabled, pinned) made to `instance.file.mods`.
@@ -467,11 +508,16 @@ impl Library {
         })
     }
 
-    /// `remove_dir_all` removes links (and Windows junctions) inside the
-    /// folder without following them, so linked store entries survive.
+    /// Deletes an instance and its backups. `remove_dir_all` removes links
+    /// (and Windows junctions) inside the folder without following them, so
+    /// linked store entries survive.
     pub fn delete(&self, _lock: &LibraryLock, name: &str) -> Result<Instance, Error> {
         let instance = self.instance(name)?;
         fs::remove_dir_all(&instance.dir).map_err(Error::io(&instance.dir))?;
+        let backups = self.backups_dir(&instance.name);
+        if backups.exists() {
+            fs::remove_dir_all(&backups).map_err(Error::io(&backups))?;
+        }
         Ok(instance)
     }
 }
@@ -645,6 +691,53 @@ mod tests {
         let link = moved.root().join("instances/Career/mods/M/mod.toml");
         assert_eq!(fs::read_to_string(link).unwrap(), "x");
         fs::remove_dir_all(moved.root()).unwrap();
+    }
+
+    #[test]
+    fn duplicate_links_the_same_mods_and_delete_takes_backups() {
+        let lib = library("duplicate");
+        let lock = lib.lock().unwrap();
+        let mut inst = lib.create(&lock, "Career").unwrap();
+        let from = mod_store::entry_dir(&lib.store_dir(), "M", "1.0.0", "abcdef123456");
+        fs::create_dir_all(&from).unwrap();
+        fs::write(from.join("mod.toml"), "x").unwrap();
+        let entry = ModEntry {
+            version: "1.0.0".into(),
+            sha256: "abcdef123456".into(),
+            enabled: false,
+            pinned: true,
+            dependency: false,
+            copy: false,
+            from_pack: false,
+        };
+        let change = Change::Add {
+            id: "M".into(),
+            entry,
+            from,
+        };
+        lib.apply(&lock, &mut inst, &[change], None).unwrap();
+        fs::create_dir_all(inst.dir.join("saves/One")).unwrap();
+        inst.file.playtime_secs = 600;
+        inst.file.save(&inst.dir.join(instance::FILE_NAME)).unwrap();
+
+        let (copy, missing) = lib.duplicate(&lock, "career", "Copy").unwrap();
+        assert!(missing.is_empty());
+        assert_eq!(copy.file.playtime_secs, 0);
+        assert_eq!(copy.file.mods, inst.file.mods);
+        assert!(copy.dir.join("saves/One").is_dir());
+        let linked = copy.dir.join("mods/M/mod.toml");
+        assert_eq!(fs::read_to_string(linked).unwrap(), "x");
+        assert!(matches!(
+            lib.duplicate(&lock, "Career", "copy"),
+            Err(Error::InstanceExists(_))
+        ));
+
+        fs::create_dir_all(lib.backups_dir("Copy")).unwrap();
+        lib.delete(&lock, "Copy").unwrap();
+        assert!(!copy.dir.exists() && !lib.backups_dir("Copy").exists());
+        // The store entry the copy linked survives.
+        assert!(inst.dir.join("mods/M/mod.toml").is_file());
+        fs::remove_dir_all(lib.root()).unwrap();
     }
 
     #[test]

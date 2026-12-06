@@ -210,8 +210,63 @@ pub fn set_flag(tasks: &Entity<Tasks>, instance: String, id: String, flag: Flag,
     });
 }
 
+/// What the last launch of an instance that failed points at; its card on
+/// the instance page shows it until the next good launch or a dismiss.
+#[derive(Clone)]
+pub struct LaunchFailure {
+    /// Unix seconds.
+    pub at: u64,
+    pub never_started: bool,
+    /// The first mod a failure line names, and that line.
+    pub suspect: Option<(String, String)>,
+    pub loader: String,
+    pub log: std::path::PathBuf,
+    /// Where to tell the suspect's author: its issues or source link.
+    pub report_url: Option<String>,
+}
+
+// ponytail: one process-wide map, written by the play task's thread; move it
+// onto Tasks if a second page ever needs to react to it.
+static FAILURES: std::sync::Mutex<std::collections::BTreeMap<String, LaunchFailure>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+pub fn launch_failure(instance: &str) -> Option<LaunchFailure> {
+    FAILURES
+        .lock()
+        .unwrap()
+        .get(&instance.to_lowercase())
+        .cloned()
+}
+
+pub fn dismiss_failure(instance: &str) {
+    FAILURES.lock().unwrap().remove(&instance.to_lowercase());
+}
+
+/// The link to report a problem to a mod's author.
+fn report_url(index: &Index, id: &str) -> Option<String> {
+    let links = &index.listing(id)?.authored.as_ref()?.links;
+    let find = |word: &str| {
+        links
+            .iter()
+            .find(|(label, _)| label.to_lowercase().contains(word))
+            .map(|(_, url)| url.clone())
+    };
+    find("issue").or_else(|| find("source"))
+}
+
 /// Starts the game for `instance` and watches it until it closes.
 pub fn play(tasks: &Entity<Tasks>, instance: String, cx: &mut App) {
+    play_without(tasks, instance, None, cx)
+}
+
+/// Disables `disable` first, when given, in the same task, so the launch
+/// can't start before it's done.
+pub fn play_without(
+    tasks: &Entity<Tasks>,
+    instance: String,
+    disable: Option<String>,
+    cx: &mut App,
+) {
     let title = t!("tasks.play", name = instance).to_string();
     let key = launch_key(&instance);
     tasks.update(cx, |tasks, cx| {
@@ -221,6 +276,15 @@ pub fn play(tasks: &Entity<Tasks>, instance: String, cx: &mut App) {
             true,
             move |say| {
                 let on = events(say);
+                if let Some(id) = disable {
+                    let mut target = mods::target(Some(&instance), true, &on).map_err(err)?;
+                    for (id, version) in target.set_flag(&[id], Flag::Disable).map_err(err)? {
+                        say(
+                            t!("mods.disabled", id = id, version = version).to_string(),
+                            false,
+                        );
+                    }
+                }
                 let index = index(&on)?;
                 let running = launch::start(Some(&instance), &[], &index, &on).map_err(err)?;
                 say(
@@ -233,15 +297,142 @@ pub fn play(tasks: &Entity<Tasks>, instance: String, cx: &mut App) {
                     .to_string(),
                     false,
                 );
+                let loader = format!("{} {}", running.loader.id, running.loader.version);
                 // Blocks this background thread until the game closes.
                 let outcome = running.wait(&on).map_err(err)?;
                 if outcome.failed() {
+                    let suspect = outcome
+                        .report
+                        .suspects
+                        .first()
+                        .map(|s| (s.id.clone(), s.line.clone()));
+                    let failure = LaunchFailure {
+                        at: std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map_or(0, |d| d.as_secs()),
+                        never_started: !outcome.report.game_started,
+                        report_url: suspect.as_ref().and_then(|(id, _)| report_url(&index, id)),
+                        suspect,
+                        loader,
+                        log: outcome.output.clone(),
+                    };
+                    FAILURES
+                        .lock()
+                        .unwrap()
+                        .insert(instance.to_lowercase(), failure);
                     return Err(text::outcome(&outcome).join("\n"));
                 }
+                dismiss_failure(&instance);
                 Ok(match outcome.played_secs {
                     Some(secs) => t!("launch.played", minutes = secs.div_ceil(60)).to_string(),
                     None => t!("tasks.closed").to_string(),
                 })
+            },
+            cx,
+        )
+    });
+}
+
+/// Copies `instance` to a free name ("MP copy", "MP copy 2"…).
+pub fn duplicate(tasks: &Entity<Tasks>, instance: String, cx: &mut App) {
+    let title = t!("tasks.duplicate", name = instance).to_string();
+    tasks.update(cx, |tasks, cx| {
+        tasks.run(
+            title,
+            String::new(),
+            true,
+            move |say| {
+                let to = free_name(&t!("instances.copy_name", name = instance))?;
+                let (copy, missing) = instances::duplicate(&instance, &to).map_err(err)?;
+                if !missing.is_empty() {
+                    say(
+                        t!("settings.library_missing", list = missing.join(", ")).to_string(),
+                        true,
+                    );
+                }
+                Ok(t!(
+                    "instance.duplicated",
+                    from = instance,
+                    name = copy.name,
+                    dir = copy.dir.display()
+                )
+                .to_string())
+            },
+            cx,
+        )
+    });
+}
+
+pub fn delete_instance(tasks: &Entity<Tasks>, instance: String, cx: &mut App) {
+    let title = t!("tasks.delete_instance", name = instance).to_string();
+    let key = mods_key(&instance);
+    tasks.update(cx, |tasks, cx| {
+        tasks.run(
+            title,
+            key,
+            true,
+            move |_| {
+                let (gone, _) = instances::delete(&instance).map_err(err)?;
+                dismiss_failure(&gone.name);
+                Ok(t!("instance.deleted", name = gone.name).to_string())
+            },
+            cx,
+        )
+    });
+}
+
+/// Pins the loader (`None`: the newest that fits, chosen at launch).
+pub fn set_loader(
+    tasks: &Entity<Tasks>,
+    instance: String,
+    pin: Option<(String, String)>,
+    cx: &mut App,
+) {
+    let title = t!("tasks.set_loader", name = instance).to_string();
+    let key = mods_key(&instance);
+    tasks.update(cx, |tasks, cx| {
+        tasks.run(
+            title,
+            key,
+            false,
+            move |_| {
+                let pin_ref = pin.as_ref().map(|(i, v)| (i.as_str(), v.as_str()));
+                let name = launch::set_loader(&instance, pin_ref).map_err(err)?;
+                Ok(match pin {
+                    Some((id, version)) => {
+                        t!(
+                            "launch.loader_pinned_to",
+                            name = name,
+                            loader = id,
+                            version = version
+                        )
+                    }
+                    None => t!("launch.loader_auto", name = name),
+                }
+                .to_string())
+            },
+            cx,
+        )
+    });
+}
+
+/// Saves the arguments the game always gets.
+pub fn set_args(tasks: &Entity<Tasks>, instance: String, args: Vec<String>, cx: &mut App) {
+    let title = t!("tasks.set_args", name = instance).to_string();
+    let key = mods_key(&instance);
+    tasks.update(cx, |tasks, cx| {
+        tasks.run(
+            title,
+            key,
+            false,
+            move |_| {
+                let name = launch::set_args(&instance, &args).map_err(err)?;
+                Ok(if args.is_empty() {
+                    t!("launch.args_cleared", name = name)
+                } else {
+                    t!("launch.args_set", name = name, args = args.join(" "))
+                }
+                .to_string())
             },
             cx,
         )
@@ -342,10 +533,21 @@ pub fn adopt(tasks: &Entity<Tasks>, instance: String, cx: &mut App) {
 }
 
 /// The instance's backups, newest first.
-pub fn backups(instance: &str) -> Result<Vec<Backup>, String> {
-    mods::target(Some(instance), false, &|_| {})
+/// A backup and the folders it holds files in.
+pub type BackupInfo = (Backup, Vec<&'static str>);
+
+/// The instance's backups, newest first, with the folders each holds.
+pub fn backups(instance: &str) -> Result<Vec<BackupInfo>, String> {
+    let list = mods::target(Some(instance), false, &|_| {})
         .and_then(|t| t.backups())
-        .map_err(err)
+        .map_err(err)?;
+    Ok(list
+        .into_iter()
+        .map(|b| {
+            let folders = ksamods_ops::ksamods_store::backup::folders(&b.path).unwrap_or_default();
+            (b, folders)
+        })
+        .collect())
 }
 
 pub fn backup_now(tasks: &Entity<Tasks>, instance: String, cx: &mut App) {
@@ -512,6 +714,7 @@ pub fn update_pack(tasks: &Entity<Tasks>, instance: String, version: String, cx:
 }
 
 /// Where a pack instance stands against its pack.
+#[derive(Clone)]
 pub struct PackStatus {
     pub name: String,
     pub newest: String,

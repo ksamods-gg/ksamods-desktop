@@ -311,3 +311,20 @@ pub fn set_args(name: &str, args: &[String]) -> Result<String, Error> {
     save(&inst)?;
     Ok(inst.name)
 }
+
+/// Pins the loader an instance launches through to `version` of `id`, or,
+/// with `None`, lets the next launch pick the newest that fits. A pinned
+/// version the mods rule out is replaced at launch, after a backup. Returns
+/// the instance's name as stored.
+pub fn set_loader(name: &str, pin: Option<(&str, &str)>) -> Result<String, Error> {
+    let (settings, _) = env::load_settings()?;
+    let library = env::library(&settings)?;
+    let _lock = library.lock()?;
+    let mut inst = library.instance(name)?;
+    inst.file.loader = pin.map(|(id, version)| LoaderPin {
+        id: id.to_string(),
+        version: version.to_string(),
+    });
+    save(&inst)?;
+    Ok(inst.name)
+}

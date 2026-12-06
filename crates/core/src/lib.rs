@@ -1,6 +1,9 @@
 //! Domain types, search, channels, game compatibility and the resolver.
 //! No I/O and no async.
 
+/// For comparing versions the way the resolver does.
+pub use semver;
+
 pub mod channel;
 pub mod compat;
 pub mod game_version;
