@@ -2,6 +2,26 @@
 
 All notable changes to ksamods-desktop. Versions follow [SemVer](https://semver.org/).
 
+## [0.1.4] - 2026-12-06
+
+Vehicles and saves: install shared ones, share your own, and rename them safely.
+
+### Added
+- Discover has Vehicles and Saves tabs with what's shared on ksamods.gg. Install puts the mods it
+  needs into the instance first, then the vehicle or save (`ksamods vehicles find`,
+  `ksamods vehicles install <id>`, and the same for `saves`). When you already have one with that
+  name, yours is never replaced: you pick another name (`--as <name>`).
+- Share a vehicle or save through ksamods.gg from an instance's Saves & vehicles tab
+  (`ksamods vehicles share <name>`). ksamods works out which of your mods it needs, uploads it,
+  shows ksamods.gg's checks and publishes it. Sign in once with a code you confirm in your browser
+  (`ksamods share login`).
+- An instance's Saves & vehicles tab lists them, with Rename and Open folder. Renaming changes the
+  folder and the name the game shows together (`ksamods saves rename <from> <to>`,
+  `ksamods vehicles list`).
+- `ksamods://mod/<id>` links open the mod's page in the app.
+- Starting the app again brings the open window forward instead of opening a second one, and
+  passes a `ksamods://` link to it.
+
 ## [0.1.3] - 2026-12-06
 
 ### Fixed
