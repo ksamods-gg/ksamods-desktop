@@ -2,6 +2,41 @@
 
 All notable changes to ksamods-desktop. Versions follow [SemVer](https://semver.org/).
 
+## [0.1.2] - 2026-12-06
+
+A new look for the whole app, and a few new things to do with instances.
+
+### Added
+- A first-run setup in three steps: find the game and the library folder, bring in the mods that
+  are already in the game (copied into a new instance, or left where they are), then start from
+  Discover or from a pack. "Skip setup" keeps the defaults.
+- Duplicate an instance: same mods, versions and enabled state, saves and settings
+  (`ksamods instance duplicate <from> <to>`).
+- Choose the mod loader version per instance, or leave it on Automatic
+  (`ksamods instance loader <name> [loader@version]`).
+- Copy an instance's settings (graphics, controls, sound) to the game without mods
+  (`ksamods instance copy-settings <name>`). The game's old settings file is kept as
+  `settings.toml.ksamods-backup`. This is the only time ksamods writes to the game's own profile.
+- Move the library to another folder from Settings (`ksamods settings set library <dir> --move`);
+  instances and backups come along.
+- When a launch fails, the instance shows which mod is the likely cause, with buttons to disable
+  it and play again, open the log, or report it to the mod's author.
+- After an install, a notice with Play and Undo.
+
+### Changed
+- New look: a sidebar with the instance you're playing and a Play button; Discover with tabs,
+  sorting, tag filters and a card grid; mod pages with Overview, Changelog and Versions tabs; an
+  install plan that shows sizes and checks before anything changes; and install progress.
+- The Instances page has tabs for Mods, Log, Backups and Launch options. Mods shows updates and
+  what's new in them; Log has level filters, search, follow and copy; Backups shows what each
+  backup holds and its size.
+- Packs are cards with their mods, size, and a warning when a pack pins older releases.
+- Tasks are grouped by day and open to show what happened.
+- Settings are grouped into cards.
+- Backups are now kept by age instead of by count: 30 days by default, set in Settings or with
+  `ksamods settings set backups-days <days>` (0 keeps them all).
+- Deleting an instance also deletes its backups.
+
 ## [0.1.1] - 2026-12-05
 
 ### Fixed
