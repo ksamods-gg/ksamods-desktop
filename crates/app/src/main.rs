@@ -419,7 +419,7 @@ impl Shell {
         Sidebar::new("nav")
             .collapsible(false)
             .header(self.playing_card(cx))
-            .child(SidebarMenu::new().children(items).children(notifications))
+            .child(SidebarMenu::new().children(items.into_iter().chain(notifications)))
             .footer(
                 h_flex()
                     .w_full()
@@ -557,14 +557,20 @@ fn main() {
             })
             .detach();
 
+            cx.set_global(prefs::load());
+            ksamods_ops::use_language(prefs::get(cx));
             let bounds = Bounds::centered(None, size(px(1100.), px(720.)), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(720.), px(480.))),
+                // The title bar draws its own text; this one is for the
+                // taskbar, Alt+Tab and the window list.
+                titlebar: Some(TitlebarOptions {
+                    title: Some(t!("app.title").to_string().into()),
+                    ..TitleBar::title_bar_options()
+                }),
                 ..TitleBar::window_options()
             };
-            cx.set_global(prefs::load());
-            ksamods_ops::use_language(prefs::get(cx));
             cx.set_global(self_update::Updates::default());
             site::start(cx);
             telemetry::app_started(cx);

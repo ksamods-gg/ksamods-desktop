@@ -2,6 +2,13 @@
 
 All notable changes to ksamods-desktop. Versions follow [SemVer](https://semver.org/).
 
+## [1.1.2] - 2026-12-06
+
+### Fixed
+- Signed in to ksamods.gg, the sidebar showed only Notifications: Discover, Instances, Tasks and
+  Settings are back.
+- The window has a title again for the taskbar preview, Alt+Tab and the window list.
+
 ## [1.1.1] - 2026-12-06
 
 ### Fixed
