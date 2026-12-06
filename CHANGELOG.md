@@ -2,6 +2,22 @@
 
 All notable changes to ksamods-desktop. Versions follow [SemVer](https://semver.org/).
 
+## [1.2.0] - 2026-12-06
+
+Share instances, live notifications, and links from ksamods.gg for packs, vehicles and saves.
+
+### Added
+- Share an instance on a public ksamods.gg page from its menu ("Share on ksamods.gg"); the link
+  is copied. It shows the mods with their versions, profiles and loader; your game settings and
+  launch arguments stay private. Stop sharing from "From ksamods.gg"
+  (`ksamods sync share | unshare <name>`).
+- Opening a shared instance's link shows what it holds, then sets it up as a new instance with
+  its mods (`ksamods sync get <id or link>`).
+- The site's "Open in ksamods" buttons now open packs, vehicles, saves and shared instances, not
+  only mods.
+- Notifications arrive as they happen while you're signed in, instead of within 15 minutes
+  (`ksamods notifications --watch`).
+
 ## [1.1.2] - 2026-12-06
 
 ### Fixed

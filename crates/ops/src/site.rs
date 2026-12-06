@@ -322,7 +322,10 @@ pub fn listen(notified: &dyn Fn(), stop: &dyn Fn() -> bool) -> Result<(), Error>
                     .send(pong.to_string().into())
                     .map_err(|e| broken(&e))?;
             }
-            "pusher:error" => return Err(broken(&data)),
+            "pusher:error" | "pusher:subscription_error" => return Err(broken(&data)),
+            "pusher_internal:subscription_succeeded" => {
+                tracing::info!(channel = %config.channel, "listening for notifications")
+            }
             event
                 if event == config.event && pushed.channel.as_deref() == Some(&config.channel) =>
             {
@@ -367,11 +370,24 @@ pub struct Kept {
     pub loader: Option<LoaderPin>,
     #[serde(default)]
     pub launch_args: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "map_or_empty_array")]
     pub profiles: BTreeMap<String, BTreeMap<String, bool>>,
     /// The instance's `settings.toml`, if it has one.
     #[serde(default)]
     pub settings: Option<String>,
+}
+
+/// A map, where PHP sends an empty one as `[]`.
+fn map_or_empty_array<'de, D, V>(d: D) -> Result<BTreeMap<String, V>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    V: serde::de::DeserializeOwned,
+{
+    match Value::deserialize(d)? {
+        Value::Array(a) if a.is_empty() => Ok(BTreeMap::new()),
+        Value::Null => Ok(BTreeMap::new()),
+        other => serde_json::from_value(other).map_err(serde::de::Error::custom),
+    }
 }
 
 impl Kept {
@@ -622,5 +638,13 @@ mod tests {
         let shared: Kept =
             serde_json::from_str(r#"{"format":1,"mods":{"format":1,"mods":[]}}"#).unwrap();
         assert!(shared.launch_args.is_empty() && shared.settings.is_none());
+        // PHP sends empty profiles as [].
+        let php = r#"{"format":1,"mods":{"format":1,"mods":[]},"loader":null,"profiles":[]}"#;
+        assert!(
+            serde_json::from_str::<Kept>(php)
+                .unwrap()
+                .profiles
+                .is_empty()
+        );
     }
 }

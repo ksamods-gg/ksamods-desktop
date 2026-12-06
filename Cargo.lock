@@ -4004,7 +4004,7 @@ dependencies = [
 
 [[package]]
 name = "ksamods-cli"
-version = "1.1.2"
+version = "1.2.0"
 dependencies = [
  "clap",
  "ksamods-core",
@@ -4021,7 +4021,7 @@ dependencies = [
 
 [[package]]
 name = "ksamods-core"
-version = "1.1.2"
+version = "1.2.0"
 dependencies = [
  "semver",
  "serde",
@@ -4029,7 +4029,7 @@ dependencies = [
 
 [[package]]
 name = "ksamods-desktop"
-version = "1.1.2"
+version = "1.2.0"
 dependencies = [
  "gpui-kit",
  "image",
@@ -4042,7 +4042,7 @@ dependencies = [
 
 [[package]]
 name = "ksamods-game"
-version = "1.1.2"
+version = "1.2.0"
 dependencies = [
  "directories",
  "gltf",
@@ -4059,7 +4059,7 @@ dependencies = [
 
 [[package]]
 name = "ksamods-index"
-version = "1.1.2"
+version = "1.2.0"
 dependencies = [
  "ksamods-core",
  "serde",
@@ -4072,7 +4072,7 @@ dependencies = [
 
 [[package]]
 name = "ksamods-ops"
-version = "1.1.2"
+version = "1.2.0"
 dependencies = [
  "ksamods-core",
  "ksamods-game",
@@ -4090,7 +4090,7 @@ dependencies = [
 
 [[package]]
 name = "ksamods-store"
-version = "1.1.2"
+version = "1.2.0"
 dependencies = [
  "directories",
  "ksamods-core",
