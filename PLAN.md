@@ -205,11 +205,11 @@ M4 status (2026-12-05), ticked by the owner:
 - [x] Scan for unmanaged mod folders; adopt them by matching archive hashes to index releases
  
 ### M8 — Saves, vehicles and ksamods.gg integration
-- [ ] Automatic backups before risky operations (update, pack update, remove, loader change): zip the instance's saves, vehicles and `instance.toml`. Mods are not backed up, since they come back from the store or the index. Restore and delete. Keep the newest 5 per instance (a setting)
-- [ ] Safe rename of saves and vehicles (folder plus `meta.toml`). Validate as the user types and block with a clear message when the name is taken, has characters Windows can't use (`\ / : * ? " < > |`, same rule on Linux), has trailing dots or spaces, or is a reserved name (CON, NUL, …). Never rename implicitly
-- [ ] `ksamods://` deep links, registered by the installer (`ksamods://mod/<id>` opens the mod page; an "Install" button on ksamods.gg opens the app)
-- [ ] Single instance with handover (behaviour reference: Borea `SingleInstance/Handover*`). The running app listens on `127.0.0.1:<random port>` and writes the port and a random token to the config dir. A second process sends its arguments with the token, then exits. The receiver accepts only `ksamods://` URLs and focuses its window. If nothing answers, the second process starts normally. Build this early, because double-starting the app hits it too.
-- [ ] GitHub device-flow sign-in; share a vehicle or save via ksamods.gg (follow RFC 0085 once it is settled)
+- [x] Automatic backups before risky operations (update, pack update, remove, loader change): zip the instance's saves, vehicles and `instance.toml`. Mods are not backed up, since they come back from the store or the index. Restore and delete. Keep the newest 5 per instance (a setting)
+- [x] Safe rename of saves and vehicles (folder plus `meta.toml`). Validate as the user types and block with a clear message when the name is taken, has characters Windows can't use (`\ / : * ? " < > |`, same rule on Linux), has trailing dots or spaces, or is a reserved name (CON, NUL, …). Never rename implicitly
+- [x] `ksamods://` deep links, registered by the installer (`ksamods://mod/<id>` opens the mod page; an "Install" button on ksamods.gg opens the app)
+- [x] Single instance with handover (behaviour reference: Borea `SingleInstance/Handover*`). The running app listens on `127.0.0.1:<random port>` and writes the port and a random token to the config dir. A second process sends its arguments with the token, then exits. The receiver accepts only `ksamods://` URLs and focuses its window. If nothing answers, the second process starts normally. Build this early, because double-starting the app hits it too.
+- [x] GitHub device-flow sign-in; share a vehicle or save via ksamods.gg (follow RFC 0085 once it is settled)
  
 ### M9 — Redesign (owner's mockups, 2026-12-05)
 The owner's 16 mockups set the look and add features. New operations still go into the CLI first.
@@ -227,18 +227,18 @@ The owner's 16 mockups set the look and add features. New operations still go in
 - [ ] First run: a three-step wizard (find the game, bring in your mods, pick a starting point)
 
 ### M10 — Game settings presets (owner's pick, 2026-12-06)
-- [ ] Save an instance's `settings.toml` (graphics, controls, sound) as a named preset in `<library>/presets/`, apply it to any instance (its old file kept as `settings.toml.ksamods-backup`, refused while the game runs from it), list and delete presets. CLI `ksamods preset list | save | apply | delete`, then a "Settings presets" row in the Launch options tab
+- [x] Save an instance's `settings.toml` (graphics, controls, sound) as a named preset in `<library>/presets/`, apply it to any instance (its old file kept as `settings.toml.ksamods-backup`, refused while the game runs from it), list and delete presets. CLI `ksamods preset list | save | apply | delete`, then a "Settings presets" row in the Launch options tab
 
 ### M11 — Screenshot gallery (owner, 2026-12-06; behaviour reference: Borea `Screenshots`)
-- [ ] The game writes `ksa_<yyyyMMdd_HHmmss>_<width>x<height>.png` into `exports/screenshots/` of the profile, so of each instance. List them newest first (png, jpg, jpeg; time and size from the name, else the file's time), CLI `ksamods screenshots`, then a Screenshots tab in the instance with thumbnails, open and open folder
-- [ ] Deleting an instance first copies its screenshots to `Pictures/Kitten Space Agency/<instance>`, never overwriting a file there
+- [x] The game writes `ksa_<yyyyMMdd_HHmmss>_<width>x<height>.png` into `exports/screenshots/` of the profile, so of each instance. List them newest first (png, jpg, jpeg; time and size from the name, else the file's time), CLI `ksamods screenshots`, then a Screenshots tab in the instance with thumbnails, open and open folder
+- [x] Deleting an instance first copies its screenshots to `Pictures/Kitten Space Agency/<instance>`, never overwriting a file there
 
 ### M12 — Language setting (owner, 2026-12-06)
-- [ ] A language setting (app and CLI) that loads extra locale files next to `en.yml`, falling back to English for missing keys. No translations ship yet; they come from the community
+- [x] A language setting (app and CLI) that loads extra locale files next to `en.yml`, falling back to English for missing keys. No translations ship yet; they come from the community
 
 ### M13 — 3D vehicle preview (owner, 2026-12-06)
 - New crates, approved by the owner: `roxmltree` (part definitions), `gltf` (models), `ktx2` and `ruzstd` (the game's textures are BC1/4/5/7 in KTX2 with Zstandard, which wgpu uploads as is), `wgpu` 30 (the version GPUI already uses), `image` 0.25 (GPUI's own, to hand it the preview's frames without encoding them)
-- [ ] Render a vehicle with `wgpu` and `gltf` (owner OK'd both) from the game's and the mods' part models (`.glb`, KTX2 textures), drag to rotate. Shown for an instance's vehicles and for shared vehicles in Discover (parts the instance lacks drawn as boxes). Models are read at runtime from the player's own game install and mods; no game data ever ships with the app or goes into the repo (owner, 2026-12-06)
+- [x] Render a vehicle with `wgpu` and `gltf` (owner OK'd both) from the game's and the mods' part models (`.glb`, KTX2 textures), drag to rotate. Shown for an instance's vehicles and for shared vehicles in Discover (parts the instance lacks drawn as boxes). Models are read at runtime from the player's own game install and mods; no game data ever ships with the app or goes into the repo (owner, 2026-12-06)
 
 ### Later / maybe
 - Nothing yet.
