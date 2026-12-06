@@ -251,6 +251,7 @@ impl Shell {
             div()
                 .text_sm()
                 .text_color(theme.muted_foreground)
+                .truncate()
                 .child(format!("{loader} · {mods}")),
         )
         .when_some(busy, |this, (title, progress)| {
