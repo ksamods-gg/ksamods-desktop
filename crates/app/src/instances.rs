@@ -187,6 +187,10 @@ pub struct Instances {
     backups: Option<(String, Vec<actions::BackupInfo>)>,
     /// The selected instance's saves and vehicles.
     user_data: Option<(String, Vec<Entry>, Vec<Entry>)>,
+    /// Pictures of the selected instance's vehicles, by name, as they're
+    /// drawn; the task drawing the rest.
+    thumbnails: HashMap<String, PathBuf>,
+    thumbnailing: Option<Task<()>>,
     rename: Entity<InputState>,
     /// What the rename dialog renames, and why its name isn't accepted.
     renaming: Option<(Kind, String)>,
@@ -280,6 +284,8 @@ impl Instances {
             follow: None,
             backups: None,
             user_data: None,
+            thumbnails: HashMap::new(),
+            thumbnailing: None,
             rename,
             renaming: None,
             rename_error: None,
@@ -570,11 +576,40 @@ impl Instances {
                     tracing::warn!(%error, "couldn't list saves and vehicles");
                     Default::default()
                 });
+                this.draw_thumbnails(&instance, &vehicles, cx);
                 this.user_data = Some((instance, saves, vehicles));
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// Draws the vehicles' pictures one after another (each needs the GPU
+    /// and its textures), replacing any run for an earlier list.
+    fn draw_thumbnails(&mut self, instance: &str, vehicles: &[Entry], cx: &mut Context<Self>) {
+        self.thumbnails.clear();
+        let names: Vec<String> = vehicles.iter().map(|v| v.name.clone()).collect();
+        let instance = instance.to_string();
+        self.thumbnailing = Some(cx.spawn(async move |this, cx| {
+            for name in names {
+                let task = cx.background_spawn({
+                    let (instance, name) = (instance.clone(), name.clone());
+                    async move { crate::vehicle_view::thumbnail(&instance, &name).await }
+                });
+                match task.await {
+                    Ok(path) => {
+                        let shown = this.update(cx, |this, cx| {
+                            this.thumbnails.insert(name, path);
+                            cx.notify();
+                        });
+                        if shown.is_err() {
+                            return;
+                        }
+                    }
+                    Err(error) => tracing::warn!(%error, name, "no vehicle picture"),
+                }
+            }
+        }));
     }
 
     fn load_screenshots(&mut self, cx: &mut Context<Self>) {
@@ -2245,12 +2280,28 @@ impl Instances {
                     let share_name = name.clone();
                     let share_instance = instance.to_string();
                     let (view_name, view_instance) = (name.clone(), instance.to_string());
+                    let picture =
+                        (kind == Kind::Vehicle).then(|| self.thumbnails.get(&name).cloned());
                     h_flex()
                         .gap_3()
                         .px_4()
                         .py_3()
                         .border_t_1()
                         .border_color(theme.border)
+                        .when_some(picture, |row, picture| {
+                            row.child(
+                                div()
+                                    .w(px(80.))
+                                    .h(px(50.))
+                                    .flex_none()
+                                    .rounded_md()
+                                    .overflow_hidden()
+                                    .bg(theme.muted)
+                                    .when_some(picture, |d, path| {
+                                        d.child(img(path).size_full().object_fit(ObjectFit::Cover))
+                                    }),
+                            )
+                        })
                         .child(
                             v_flex()
                                 .flex_1()

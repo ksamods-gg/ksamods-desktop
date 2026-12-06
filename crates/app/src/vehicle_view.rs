@@ -3,6 +3,7 @@
 //! turns it, the wheel zooms; each change draws a new frame.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui_kit::component::notification::Notification;
@@ -47,6 +48,7 @@ pub fn open(
                         zoom: 1.0,
                         drag: None,
                         frame: None,
+                        shown: None,
                         dirty: true,
                     });
                     window.open_alert_dialog(cx, move |alert, _, cx| {
@@ -68,7 +70,9 @@ pub fn open(
                             )
                             .ok_text(t!("preview.close").to_string())
                             .on_close(move |_, window, cx| {
-                                if let Some(frame) = closing.update(cx, |v, _| v.frame.take()) {
+                                let frames =
+                                    closing.update(cx, |v, _| [v.frame.take(), v.shown.take()]);
+                                for frame in frames.into_iter().flatten() {
                                     cx.drop_image(frame, Some(window));
                                 }
                             })
@@ -79,6 +83,54 @@ pub fn open(
         .detach();
 }
 
+/// A thumbnail's size in pixels.
+const THUMB: (u32, u32) = (320, 200);
+
+/// `<app dir>/cache/vehicles`: one PNG per vehicle as last drawn.
+pub fn thumbnails_dir() -> Option<PathBuf> {
+    ksamods_ops::ksamods_store::paths::app_dir()
+        .map(|d| d.join("cache").join("vehicles"))
+        .ok()
+}
+
+/// A picture of the instance's vehicle, from the cache when the vehicle and
+/// its parts haven't changed since; drawn and saved otherwise.
+pub async fn thumbnail(instance: &str, name: &str) -> Result<PathBuf, String> {
+    let fail = |e: ksamods_ops::Error| ksamods_ops::text::error(&e);
+    let dir = thumbnails_dir().ok_or("no app folder")?;
+    let hash = ksamods_ops::preview::vehicle_hash(Some(instance), name).map_err(fail)?;
+    let path = dir.join(format!("{hash:016x}.png"));
+    // Marked as just used, so the cache pruning keeps it.
+    if let Ok(file) = std::fs::File::options().write(true).open(&path) {
+        let _ = file.set_modified(std::time::SystemTime::now());
+        return Ok(path);
+    }
+    let model = ksamods_ops::preview::vehicle(Some(instance), name).map_err(fail)?;
+    let mut gpu = Gpu::new(&model).await?;
+    drop(model);
+    let (w, h) = THUMB;
+    let mut pixels = gpu.draw(w, h, 0.6, 0.35, 1.0);
+    for px in pixels.as_chunks_mut::<4>().0 {
+        px.swap(0, 2);
+    }
+    let save = || -> Result<(), String> {
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let tmp = path.with_extension("tmp");
+        image::save_buffer_with_format(
+            &tmp,
+            &pixels,
+            w,
+            h,
+            image::ExtendedColorType::Rgba8,
+            image::ImageFormat::Png,
+        )
+        .map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+    };
+    save()?;
+    Ok(path)
+}
+
 struct Viewer {
     gpu: Gpu,
     yaw: f32,
@@ -87,6 +139,9 @@ struct Viewer {
     zoom: f32,
     drag: Option<Point<Pixels>>,
     frame: Option<Arc<RenderImage>>,
+    /// The frame before, still on screen (and maybe in the GPU's queue)
+    /// until this one is painted; dropped when the next one comes.
+    shown: Option<Arc<RenderImage>>,
     /// The view changed since the last frame; drawn once at the next render,
     /// however many mouse events came in between.
     dirty: bool,
@@ -102,7 +157,8 @@ impl Viewer {
             return;
         };
         let frame = Arc::new(RenderImage::new([image::Frame::new(buffer)]));
-        if let Some(old) = self.frame.replace(frame) {
+        let before = self.frame.replace(frame);
+        if let Some(old) = std::mem::replace(&mut self.shown, before) {
             cx.drop_image(old, Some(window));
         }
     }
@@ -161,6 +217,7 @@ struct Batch {
     indices: wgpu::Buffer,
     count: u32,
     texture: wgpu::BindGroup,
+    glass: bool,
 }
 
 /// What draws one size of frame.
@@ -177,11 +234,17 @@ struct Gpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
     pipeline: wgpu::RenderPipeline,
+    /// See-through, drawn last without writing depth.
+    glass: wgpu::RenderPipeline,
     uniforms: wgpu::Buffer,
     camera: wgpu::BindGroup,
     batches: Vec<Batch>,
     center: [f32; 3],
     radius: f32,
+    /// Which way is up in the picture, and the way the camera first faces
+    /// across it.
+    up: [f32; 3],
+    side: [f32; 3],
     /// Parts the files didn't have, drawn as boxes.
     missing: usize,
     targets: Option<Targets>,
@@ -207,10 +270,16 @@ struct V { @builtin(position) pos: vec4<f32>, @location(0) n: vec3<f32>, @locati
     let l = abs(dot(n, u.light.xyz)) * 0.7 + 0.3;
     return vec4<f32>(c * l, 1.0);
 }
+@fragment fn fs_glass(v: V) -> @location(0) vec4<f32> {
+    let l = abs(dot(normalize(v.n), u.light.xyz)) * 0.5 + 0.5;
+    return vec4<f32>(vec3<f32>(0.55, 0.7, 0.85) * l, 0.3);
+}
 "#;
 
 /// Vertex: position, normal, uv.
 type Vertex = [f32; 8];
+/// Vertices and the indices into them.
+type Triangles = (Vec<Vertex>, Vec<u32>);
 
 impl Gpu {
     async fn new(model: &Model) -> Result<Gpu, String> {
@@ -282,40 +351,47 @@ impl Gpu {
             bind_group_layouts: &[Some(&camera_layout), Some(&texture_layout)],
             immediate_size: 0,
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: None,
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: size_of::<Vertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2],
-                })],
-            },
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: wgpu::MultisampleState {
-                count: SAMPLES,
-                ..Default::default()
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(COLOR.into())],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let make = |glass: bool| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: None,
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: size_of::<Vertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2],
+                    })],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(!glass),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: SAMPLES,
+                    ..Default::default()
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(if glass { "fs_glass" } else { "fs" }),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: COLOR,
+                        blend: glass.then_some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let (pipeline, glass) = (make(false), make(true));
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size: 80,
@@ -331,13 +407,13 @@ impl Gpu {
             }],
         });
 
-        // ponytail: one mip level, so big textures shimmer when small;
-        // generate mips if that bothers anyone.
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             address_mode_u: wgpu::AddressMode::Repeat,
             address_mode_v: wgpu::AddressMode::Repeat,
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            anisotropy_clamp: 8,
             ..Default::default()
         });
         let bind = |view: &wgpu::TextureView| {
@@ -359,35 +435,34 @@ impl Gpu {
         let plain = upload(
             &device,
             &queue,
-            1,
-            1,
+            (1, 1),
             wgpu::TextureFormat::Rgba8UnormSrgb,
             4,
-            &[200, 200, 200, 255],
-        );
+            &[vec![200, 200, 200, 255]],
+        )
+        .expect("one pixel");
         let textures: Vec<Option<wgpu::BindGroup>> = model
             .textures
             .iter()
             .map(|t| {
                 let (format, block) = texture_format(t.vk_format, bc)?;
-                let (bw, bh) = if block.1 {
-                    (t.width / 4, t.height / 4)
-                } else {
-                    (t.width, t.height)
-                };
-                let fits = !block.1 || (t.width % 4 == 0 && t.height % 4 == 0);
-                (fits && t.data.len() >= (bw * bh * block.0) as usize).then(|| {
-                    bind(&upload(
-                        &device, &queue, t.width, t.height, format, block.0, &t.data,
-                    ))
-                })
+                let view = upload(
+                    &device,
+                    &queue,
+                    (t.width, t.height),
+                    format,
+                    block,
+                    &t.levels,
+                )?;
+                Some(bind(&view))
             })
             .collect();
 
-        // Every triangle placed once, grouped by texture.
-        let mut groups: HashMap<Option<usize>, (Vec<Vertex>, Vec<u32>)> = HashMap::new();
+        // Every triangle placed once, grouped by texture and glass.
+        let mut groups: HashMap<(Option<usize>, bool), Triangles> = HashMap::new();
         let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
-        let mut place = |key: Option<usize>,
+        let (mut sum, mut count) = ([0f64; 3], 0usize);
+        let mut place = |key: (Option<usize>, bool),
                          m: &ksamods_ops::preview::Mat4,
                          positions: &[[f32; 3]],
                          normals: &[[f32; 3]],
@@ -402,7 +477,9 @@ impl Gpu {
                 for k in 0..3 {
                     lo[k] = lo[k].min(w[k]);
                     hi[k] = hi[k].max(w[k]);
+                    sum[k] += f64::from(w[k]);
                 }
+                count += 1;
                 vs.push([w[0], w[1], w[2], n[0], n[1], n[2], uv[0], uv[1]]);
             }
             is.extend(indices.iter().map(|i| base + i));
@@ -413,7 +490,7 @@ impl Gpu {
                 .texture
                 .filter(|t| textures.get(*t).is_some_and(Option::is_some));
             place(
-                key,
+                (key, d.glass),
                 &d.transform,
                 &mesh.positions,
                 &mesh.normals,
@@ -423,14 +500,14 @@ impl Gpu {
         }
         let (cube_p, cube_n, cube_i) = cube();
         for (_, m) in &model.missing {
-            place(None, m, &cube_p, &cube_n, &[], &cube_i);
+            place((None, false), m, &cube_p, &cube_n, &[], &cube_i);
         }
         if groups.is_empty() {
             return Err(t!("preview.empty").to_string());
         }
         let batches = groups
             .into_iter()
-            .map(|(key, (vs, is))| Batch {
+            .map(|((key, glass), (vs, is))| Batch {
                 vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: None,
                     contents: &vs
@@ -450,19 +527,25 @@ impl Gpu {
                     Some(t) => textures[t].clone().expect("filtered"),
                     None => bind(&plain),
                 },
+                glass,
             })
             .collect();
         let center = [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.);
         let radius = ((0..3).map(|k| (hi[k] - lo[k]).powi(2)).sum::<f32>().sqrt() / 2.).max(0.5);
+        let centroid = sum.map(|s| (s / count.max(1) as f64) as f32);
+        let (up, side) = up_axis([0, 1, 2].map(|k| hi[k] - lo[k]), center, centroid);
         Ok(Gpu {
             device,
             queue,
             pipeline,
+            glass,
             uniforms,
             camera,
             batches,
             center,
             radius,
+            up,
+            side,
             missing: model.missing.len(),
             targets: None,
         })
@@ -475,21 +558,18 @@ impl Gpu {
         }
         let t = self.targets.as_ref().expect("made above");
 
-        // ponytail: +X is up, as the game stacks rockets along X; planes
-        // stand on their tail until turned.
         let fov = 0.7_f32;
         let dist = self.radius / (fov / 2.).sin() * zoom;
-        let dir = [
-            pitch.sin(),
-            pitch.cos() * yaw.cos(),
-            pitch.cos() * yaw.sin(),
-        ];
+        let (u, a) = (self.up, self.side);
+        let b = cross(u, a);
+        let dir = [0, 1, 2]
+            .map(|k| u[k] * pitch.sin() + pitch.cos() * (a[k] * yaw.cos() + b[k] * yaw.sin()));
         let eye = [0, 1, 2].map(|k| self.center[k] + dir[k] * dist);
-        let view = look_at(eye, self.center, [1., 0., 0.]);
+        let view = look_at(eye, self.center, u);
         let near = (dist - self.radius * 1.5).max(dist * 0.01);
         let proj = perspective(fov, w as f32 / h as f32, near, dist + self.radius * 1.5);
         let vp = ksamods_ops::preview::mul(&proj, &view);
-        let light = normalize([dir[0] + 0.5, dir[1], dir[2]]);
+        let light = normalize([0, 1, 2].map(|k| dir[k] + u[k] * 0.5));
         let mut bytes: Vec<u8> = vp.iter().flatten().flat_map(|f| f.to_le_bytes()).collect();
         bytes.extend(
             [light[0], light[1], light[2], 0.]
@@ -529,13 +609,16 @@ impl Gpu {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.camera, &[]);
-            for b in &self.batches {
-                pass.set_bind_group(1, &b.texture, &[]);
-                pass.set_vertex_buffer(0, b.vertices.slice(..));
-                pass.set_index_buffer(b.indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..b.count, 0, 0..1);
+            // Glass last, over what's behind it.
+            for glass in [false, true] {
+                pass.set_pipeline(if glass { &self.glass } else { &self.pipeline });
+                for b in self.batches.iter().filter(|b| b.glass == glass) {
+                    pass.set_bind_group(1, &b.texture, &[]);
+                    pass.set_vertex_buffer(0, b.vertices.slice(..));
+                    pass.set_index_buffer(b.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..b.count, 0, 0..1);
+                }
             }
         }
         encoder.copy_texture_to_buffer(
@@ -576,63 +659,111 @@ impl Gpu {
     }
 }
 
-/// The wgpu format for a KTX2 `vkFormat`, with its bytes per block (or
-/// pixel) and whether it's block-compressed. Diffuse textures are colour,
-/// so they're read as sRGB whatever the file says.
-fn texture_format(vk: u32, bc: bool) -> Option<(wgpu::TextureFormat, (u32, bool))> {
+/// The wgpu format for a KTX2 `vkFormat`, with its bytes per 4×4 block (or
+/// per pixel). Diffuse textures are colour, so they're read as sRGB
+/// whatever the file says.
+fn texture_format(vk: u32, bc: bool) -> Option<(wgpu::TextureFormat, u32)> {
     use wgpu::TextureFormat as F;
     let found = match vk {
-        37 | 43 => (F::Rgba8UnormSrgb, (4, false)),
-        131..=134 => (F::Bc1RgbaUnormSrgb, (8, true)),
-        139 => (F::Bc4RUnorm, (8, true)),
-        141 => (F::Bc5RgUnorm, (16, true)),
-        145 | 146 => (F::Bc7RgbaUnormSrgb, (16, true)),
+        37 | 43 => (F::Rgba8UnormSrgb, 4),
+        131..=134 => (F::Bc1RgbaUnormSrgb, 8),
+        139 => (F::Bc4RUnorm, 8),
+        141 => (F::Bc5RgUnorm, 16),
+        145 | 146 => (F::Bc7RgbaUnormSrgb, 16),
         _ => return None,
     };
-    (bc || !found.1.1).then_some(found)
+    (bc || !found.0.is_compressed()).then_some(found)
 }
 
+/// Rockets stand on +X, as the game stacks them. Something about as wide as
+/// it is long (a plane's wings) lies flat instead: up is its thinnest other
+/// axis, toward the side holding more of it (the fuselage over the gear).
+fn up_axis(extent: [f32; 3], center: [f32; 3], centroid: [f32; 3]) -> ([f32; 3], [f32; 3]) {
+    let axis = |k: usize, sign: f32| {
+        let mut v = [0.; 3];
+        v[k] = sign;
+        v
+    };
+    if extent[1].max(extent[2]) < extent[0] * 0.6 {
+        return (axis(0, 1.), axis(1, 1.));
+    }
+    let k = if extent[1] < extent[2] { 1 } else { 2 };
+    let sign = if centroid[k] < center[k] { -1. } else { 1. };
+    (axis(k, sign), axis(0, 1.))
+}
+
+/// The texture with every level that's whole, or `None` when even the
+/// first isn't.
 fn upload(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
-    width: u32,
-    height: u32,
+    (width, height): (u32, u32),
     format: wgpu::TextureFormat,
     block_bytes: u32,
-    data: &[u8],
-) -> wgpu::TextureView {
+    levels: &[Vec<u8>],
+) -> Option<wgpu::TextureView> {
     let size = wgpu::Extent3d {
         width,
         height,
         depth_or_array_layers: 1,
     };
+    let compressed = format.is_compressed();
+    // Each level's size in pixels as stored (whole blocks) and its rows.
+    let layout = |level: u32| {
+        let physical = size
+            .mip_level_size(level, wgpu::TextureDimension::D2)
+            .physical_size(format);
+        let (cols, rows) = if compressed {
+            (physical.width / 4, physical.height / 4)
+        } else {
+            (physical.width, physical.height)
+        };
+        (physical, cols * block_bytes, rows)
+    };
+    if compressed && (width % 4 != 0 || height % 4 != 0) {
+        return None;
+    }
+    let whole = levels
+        .iter()
+        .take(size.max_mips(wgpu::TextureDimension::D2) as usize)
+        .enumerate()
+        .take_while(|(i, data)| {
+            let (_, row, rows) = layout(*i as u32);
+            data.len() >= (row * rows) as usize
+        })
+        .count() as u32;
+    if whole == 0 {
+        return None;
+    }
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: None,
         size,
-        mip_level_count: 1,
+        mip_level_count: whole,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
-    let compressed = format.is_compressed();
-    let (cols, rows) = if compressed {
-        (width / 4, height / 4)
-    } else {
-        (width, height)
-    };
-    queue.write_texture(
-        texture.as_image_copy(),
-        data,
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(cols * block_bytes),
-            rows_per_image: Some(rows),
-        },
-        size,
-    );
-    texture.create_view(&Default::default())
+    for (level, data) in levels.iter().take(whole as usize).enumerate() {
+        let (physical, row, rows) = layout(level as u32);
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: level as u32,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            data,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(row),
+                rows_per_image: Some(rows),
+            },
+            physical,
+        );
+    }
+    Some(texture.create_view(&Default::default()))
 }
 
 fn targets(device: &wgpu::Device, w: u32, h: u32) -> Targets {

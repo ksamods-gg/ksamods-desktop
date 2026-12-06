@@ -84,19 +84,21 @@ pub struct Mesh {
     pub indices: Vec<u32>,
 }
 
-/// The first mip level as stored: `vk_format` is the KTX2 `vkFormat`
-/// (BC1/4/5/7 or RGBA8), already out of its Zstandard wrapper.
+/// The mip levels as stored, largest first: `vk_format` is the KTX2
+/// `vkFormat` (BC1/4/5/7 or RGBA8), already out of its Zstandard wrapper.
 pub struct Texture {
     pub vk_format: u32,
     pub width: u32,
     pub height: u32,
-    pub data: Vec<u8>,
+    pub levels: Vec<Vec<u8>>,
 }
 
 pub struct Draw {
     pub mesh: usize,
     pub texture: Option<usize>,
     pub transform: Mat4,
+    /// A window: drawn see-through, after everything else.
+    pub glass: bool,
 }
 
 #[derive(Default)]
@@ -109,8 +111,8 @@ pub struct Model {
 }
 
 struct SubPartDef {
-    /// (mesh name, material id)
-    models: Vec<(String, Option<String>)>,
+    /// (mesh name, material id, is glass)
+    models: Vec<(String, Option<String>, bool)>,
     /// The atlases declared in the same file.
     atlases: Vec<PathBuf>,
 }
@@ -160,11 +162,15 @@ impl Library {
             .filter(|n| n.has_tag_name("MeshAtlas") && n.attribute("HostOnly") != Some("true"))
             .filter_map(path)
             .collect();
-        let models = |n: roxmltree::Node| -> Vec<(String, Option<String>)> {
+        let models = |n: roxmltree::Node| -> Vec<(String, Option<String>, bool)> {
             n.descendants()
-                // Tanks are `PartModelDynamic`; glass is left out so it
-                // doesn't hide what's behind it.
-                .filter(|c| c.has_tag_name("PartModel") || c.has_tag_name("PartModelDynamic"))
+                // Tanks are `PartModelDynamic`. Colliders, interiors and
+                // the `MeshView` models aren't seen from outside.
+                .filter(|c| {
+                    ["PartModel", "PartModelDynamic", "PartModelGlass"]
+                        .iter()
+                        .any(|t| c.has_tag_name(*t))
+                })
                 .filter_map(|m| {
                     let child = |tag| {
                         m.children()
@@ -172,7 +178,8 @@ impl Library {
                             .and_then(|c| c.attribute("Ref"))
                             .map(str::to_string)
                     };
-                    Some((child("Mesh")?, child("Material")))
+                    let glass = m.has_tag_name("PartModelGlass");
+                    Some((child("Mesh")?, child("Material"), glass))
                 })
                 .collect()
         };
@@ -317,7 +324,7 @@ struct Builder<'a> {
 
 impl Builder<'_> {
     fn add(&mut self, def: &SubPartDef, at: &Mat4) {
-        for (mesh, material) in &def.models {
+        for (mesh, material, glass) in &def.models {
             let Some(index) = self.mesh(&def.atlases, mesh) else {
                 continue;
             };
@@ -330,6 +337,7 @@ impl Builder<'_> {
                 mesh: index,
                 texture,
                 transform: *at,
+                glass: *glass,
             });
         }
     }
@@ -412,32 +420,39 @@ fn read_mesh(gltf: &gltf::Gltf, index: usize) -> Option<Mesh> {
     Some(mesh)
 }
 
-/// The first mip level of a KTX2 file, out of its Zstandard wrapper.
+/// The mip levels of a KTX2 file, out of their Zstandard wrapper.
 fn read_ktx2(path: &Path) -> Option<Texture> {
     let bytes = std::fs::read(path).ok()?;
     let reader = ktx2::Reader::new(&bytes[..])
         .map_err(|e| tracing::warn!(error = ?e, path = %path.display(), "unreadable texture"))
         .ok()?;
     let header = reader.header();
-    let level = reader.levels().next()?;
-    let data = match header.supercompression_scheme {
-        None => level.data.to_vec(),
-        Some(ktx2::SupercompressionScheme::Zstandard) => {
-            let mut out = Vec::new();
-            let mut decoder = ruzstd::decoding::StreamingDecoder::new(level.data).ok()?;
-            std::io::Read::read_to_end(&mut decoder, &mut out).ok()?;
-            out
-        }
-        Some(other) => {
-            tracing::warn!(?other, path = %path.display(), "texture compression not supported");
-            return None;
+    let unpack = |data: &[u8]| -> Option<Vec<u8>> {
+        match header.supercompression_scheme {
+            None => Some(data.to_vec()),
+            Some(ktx2::SupercompressionScheme::Zstandard) => {
+                let mut out = Vec::new();
+                let mut decoder = ruzstd::decoding::StreamingDecoder::new(data).ok()?;
+                std::io::Read::read_to_end(&mut decoder, &mut out).ok()?;
+                Some(out)
+            }
+            Some(other) => {
+                tracing::warn!(?other, path = %path.display(), "texture compression not supported");
+                None
+            }
         }
     };
+    // A level that doesn't unpack ends the chain; the ones before it still
+    // draw.
+    let levels: Vec<Vec<u8>> = reader.levels().map_while(|l| unpack(l.data)).collect();
+    if levels.is_empty() {
+        return None;
+    }
     Some(Texture {
         vk_format: header.format.map_or(0, |f| f.value()),
         width: header.pixel_width,
         height: header.pixel_height.max(1),
-        data,
+        levels,
     })
 }
 
@@ -476,6 +491,7 @@ mod tests {
         lib.read(&roxmltree::Document::parse(assets).unwrap(), Path::new("."));
         assert_eq!(lib.parts["Pod"].subparts.len(), 2);
         assert_eq!(lib.subparts["Skin"].models[0].0, "SkinMesh");
+        assert!(!lib.subparts["Skin"].models[0].2, "not glass");
         assert_eq!(lib.materials["Mat"], "Tex");
 
         let vehicle = r#"<VehicleSaveData>

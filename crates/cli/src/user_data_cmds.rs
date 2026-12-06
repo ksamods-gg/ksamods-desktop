@@ -183,7 +183,15 @@ fn model(name: &str, instance: Option<&str>) -> Result<(), Reported> {
     let mut formats: Vec<String> = m
         .textures
         .iter()
-        .map(|t| format!("{}:{}x{}", t.vk_format, t.width, t.height))
+        .map(|t| {
+            format!(
+                "{}:{}x{}/{}",
+                t.vk_format,
+                t.width,
+                t.height,
+                t.levels.len()
+            )
+        })
         .collect();
     formats.sort();
     formats.dedup();

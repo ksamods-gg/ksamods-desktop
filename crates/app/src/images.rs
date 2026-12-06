@@ -41,10 +41,18 @@ fn is_sha256(text: &str) -> bool {
 impl Images {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let dir = cache_dir();
-        if let Some(dir) = dir.clone() {
-            cx.background_spawn(async move { prune(&dir, SystemTime::now()) })
-                .detach();
-        }
+        // The vehicle pictures (`vehicle_view`) age out the same way.
+        let dirs: Vec<PathBuf> = dir
+            .iter()
+            .cloned()
+            .chain(crate::vehicle_view::thumbnails_dir())
+            .collect();
+        cx.background_spawn(async move {
+            for dir in dirs {
+                prune(&dir, SystemTime::now())
+            }
+        })
+        .detach();
         Self {
             dir,
             slots: HashMap::new(),

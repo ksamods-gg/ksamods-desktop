@@ -2,10 +2,14 @@
 //! own game install and the instance's mods. Nothing of the game ships
 //! with ksamods; it is read where it is.
 
-pub use ksamods_game::model::{Library, Mat4, Model, mul};
-use ksamods_store::user_data::{self, Kind};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use ksamods_core::model::Release;
+pub use ksamods_game::model::{Library, Mat4, Model, mul};
+use ksamods_store::user_data::{self, Kind};
 
 use crate::mods::{Unpack, fetch_one, target};
 use crate::{Error, env};
@@ -33,13 +37,68 @@ fn content(instance: &ksamods_store::instance::Instance) -> Result<Vec<std::path
     Ok(folders)
 }
 
-/// The instance's vehicle `name`, ready to draw.
-pub fn vehicle(instance: Option<&str>, name: &str) -> Result<Model, Error> {
+/// Each content folder with its modified time: what a parts library was
+/// read from. A mod added, removed or updated changes it.
+type Key = Vec<(PathBuf, Option<SystemTime>)>;
+
+fn key(folders: &[PathBuf]) -> Key {
+    folders
+        .iter()
+        .map(|f| {
+            (
+                f.clone(),
+                std::fs::metadata(f).and_then(|m| m.modified()).ok(),
+            )
+        })
+        .collect()
+}
+
+/// The last parts library read, so the next vehicle of the same instance
+/// skips reading the game's XML again.
+static LIBRARY: Mutex<Option<(Key, Arc<Library>)>> = Mutex::new(None);
+
+// ponytail: a folder's time changes when its own entries do, not when a file
+// deep inside is edited in place; restart the app after hand-editing a mod.
+fn library(folders: &[PathBuf]) -> Arc<Library> {
+    let key = key(folders);
+    // Held while reading, so previews started together read it once.
+    let mut cached = LIBRARY.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((k, lib)) = cached.as_ref()
+        && *k == key
+    {
+        return lib.clone();
+    }
+    let lib = Arc::new(Library::load(folders));
+    *cached = Some((key, lib.clone()));
+    lib
+}
+
+/// The instance's vehicle `name`: its file and that file's folder.
+fn vehicle_xml(
+    instance: Option<&str>,
+    name: &str,
+) -> Result<(ksamods_store::instance::Instance, String), Error> {
     let t = target(instance, false, &|_| {})?;
     let entry = user_data::find(&t.instance.dir, Kind::Vehicle, name)?;
     let file = entry.dir.join(Kind::Vehicle.file());
     let xml = std::fs::read_to_string(&file).map_err(ksamods_store::Error::io(&file))?;
-    from_xml(&t.instance, &xml)
+    Ok((t.instance, xml))
+}
+
+/// The instance's vehicle `name`, ready to draw.
+pub fn vehicle(instance: Option<&str>, name: &str) -> Result<Model, Error> {
+    let (instance, xml) = vehicle_xml(instance, name)?;
+    from_xml(&instance, &xml)
+}
+
+/// Changes whenever the vehicle or the parts it's drawn from do: names a
+/// cached picture of it.
+pub fn vehicle_hash(instance: Option<&str>, name: &str) -> Result<u64, Error> {
+    let (instance, xml) = vehicle_xml(instance, name)?;
+    let mut h = DefaultHasher::new();
+    xml.hash(&mut h);
+    key(&content(&instance)?).hash(&mut h);
+    Ok(h.finish())
 }
 
 /// A listed vehicle's model, before installing it: its release is
@@ -70,8 +129,7 @@ pub fn listed(instance: Option<&str>, id: &str, release: &Release) -> Result<Mod
 
 /// A vehicle file's model, with the parts of `instance` (and the game).
 pub fn from_xml(instance: &ksamods_store::instance::Instance, xml: &str) -> Result<Model, Error> {
-    let lib = Library::load(&content(instance)?);
-    lib.build(xml).map_err(|message| {
+    library(&content(instance)?).build(xml).map_err(|message| {
         Error::Store(ksamods_store::Error::Invalid {
             path: "vehicle.xml".into(),
             message,
