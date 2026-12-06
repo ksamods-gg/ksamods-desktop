@@ -38,6 +38,10 @@ pub enum Error {
     NoPreset(String),
     #[error("a settings preset named {0} already exists")]
     PresetExists(String),
+    #[error("no mod profile named {0}")]
+    NoProfile(String),
+    #[error("a mod profile named {0} already exists")]
+    ProfileExists(String),
     #[error("{library} is inside the game's own profile folder {profile}")]
     InsideSharedProfile { library: PathBuf, profile: PathBuf },
     #[error("{path} is there already and ksamods didn't put it there")]

@@ -240,6 +240,21 @@ The owner's 16 mockups set the look and add features. New operations still go in
 - New crates, approved by the owner: `roxmltree` (part definitions), `gltf` (models), `ktx2` and `ruzstd` (the game's textures are BC1/4/5/7 in KTX2 with Zstandard, which wgpu uploads as is), `wgpu` 30 (the version GPUI already uses), `image` 0.25 (GPUI's own, to hand it the preview's frames without encoding them)
 - [x] Render a vehicle with `wgpu` and `gltf` (owner OK'd both) from the game's and the mods' part models (`.glb`, KTX2 textures), drag to rotate. Shown for an instance's vehicles and for shared vehicles in Discover (parts the instance lacks drawn as boxes). Models are read at runtime from the player's own game install and mods; no game data ever ships with the app or goes into the repo (owner, 2026-12-06)
 
+### M14 — Mod conflict report (owner, 2026-12-06)
+- [ ] Mods sit in their own folders, so they never overwrite each other's files; they clash on game data. List each Id (part, subpart, material, texture, ...) that two or more of an instance's enabled mods define or patch (`Modify`), with the mods in load order (`manifest.toml`) and the last one marked as the likely winner. The winner is a guess until checked against the game. A mod patching only the game's own data isn't a clash. CLI `ksamods conflicts`, then a section in the Mods tab
+
+### M15 — Mod profiles (owner, 2026-12-06)
+- [ ] Save the on/off state of an instance's mods under a name (in `instance.toml`), apply it later: the mods it names are switched as saved, mods installed since stay as they are. List and delete. CLI `ksamods profile list | save | apply | delete`, then a row in the Mods tab
+
+### M16 — Save details (owner, 2026-12-06)
+- [ ] Read each save's `universe.xml`: in-game time, star system, and each vessel with where it is. CLI `ksamods saves show <name>`, then shown under each save in the Saves & vehicles tab
+
+### M17 — Disk usage (owner, 2026-12-06)
+- [ ] How much the store, backups and caches take, in Settings. "Clean up" deletes store releases no instance uses, the caches (listing images, vehicle pictures, the index cache) and backups older than the age setting, after a confirm. CLI `ksamods disk [--clean]`
+
+### Release 1.0.0
+- [ ] After M14 to M17: bump to 1.0.0, CHANGELOG entry covering M10 to M17
+
 ### Later / maybe
 - Nothing yet.
  

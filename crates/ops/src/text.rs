@@ -53,6 +53,8 @@ pub fn store_error(error: &ksamods_store::Error) -> String {
         E::UserDataExists(name) => t!("store.err_user_data_exists", name = name),
         E::NoPreset(name) => t!("store.err_no_preset", name = name),
         E::PresetExists(name) => t!("store.err_preset_exists", name = name),
+        E::NoProfile(name) => t!("store.err_no_profile", name = name),
+        E::ProfileExists(name) => t!("store.err_profile_exists", name = name),
         E::InsideSharedProfile { library, profile } => t!(
             "store.err_inside_profile",
             library = library.display(),

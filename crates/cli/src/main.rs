@@ -13,6 +13,7 @@ mod launch_cmds;
 mod mod_cmds;
 mod pack_cmds;
 mod preset_cmds;
+mod profile_cmds;
 mod self_cmds;
 mod setup;
 mod share_cmds;
@@ -87,6 +88,18 @@ enum Command {
         target: Target,
         #[arg(long, help = t!("cli.json").to_string())]
         json: bool,
+    },
+    #[command(about = t!("cli.conflicts").to_string())]
+    Conflicts {
+        #[command(flatten)]
+        target: Target,
+        #[arg(long, help = t!("cli.json").to_string())]
+        json: bool,
+    },
+    #[command(about = t!("cli.profile").to_string())]
+    Profile {
+        #[command(subcommand)]
+        action: ProfileAction,
     },
     #[command(about = t!("cli.preset").to_string())]
     Preset {
@@ -319,6 +332,35 @@ pub struct ShareArgs {
 }
 
 #[derive(Subcommand)]
+enum ProfileAction {
+    #[command(about = t!("cli.profile_list").to_string())]
+    List {
+        #[command(flatten)]
+        target: Target,
+    },
+    #[command(about = t!("cli.profile_save").to_string())]
+    Save {
+        name: String,
+        #[arg(long, help = t!("cli.profile_replace").to_string())]
+        replace: bool,
+        #[command(flatten)]
+        target: Target,
+    },
+    #[command(about = t!("cli.profile_apply").to_string())]
+    Apply {
+        name: String,
+        #[command(flatten)]
+        target: Target,
+    },
+    #[command(about = t!("cli.profile_delete").to_string())]
+    Delete {
+        name: String,
+        #[command(flatten)]
+        target: Target,
+    },
+}
+
+#[derive(Subcommand)]
 enum PresetAction {
     #[command(about = t!("cli.preset_list").to_string())]
     List,
@@ -496,6 +538,23 @@ fn main() -> ExitCode {
         Command::Screenshots { target, json } => {
             user_data_cmds::screenshots(target.instance.as_deref(), json)
         }
+        Command::Conflicts { target, json } => {
+            mod_cmds::conflicts(target.instance.as_deref(), json)
+        }
+        Command::Profile { action } => match action {
+            ProfileAction::List { target } => profile_cmds::list(target.instance.as_deref()),
+            ProfileAction::Save {
+                name,
+                replace,
+                target,
+            } => profile_cmds::save(target.instance.as_deref(), &name, replace),
+            ProfileAction::Apply { name, target } => {
+                profile_cmds::apply(target.instance.as_deref(), &name)
+            }
+            ProfileAction::Delete { name, target } => {
+                profile_cmds::delete(target.instance.as_deref(), &name)
+            }
+        },
         Command::Preset { action } => match action {
             PresetAction::List => preset_cmds::list(),
             PresetAction::Save {

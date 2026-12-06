@@ -1,4 +1,4 @@
-//! `install`, `update`, `remove`, `export`, `import`, `enable`, `disable`, `pin`, `unpin` and `mods`.
+//! `install`, `update`, `remove`, `export`, `import`, `enable`, `disable`, `pin`, `unpin`, `mods` and `conflicts`.
 //! Every change is planned first (core::resolve), shown, then run; the work
 //! itself is in `ksamods_ops::mods`.
 
@@ -284,5 +284,43 @@ pub fn list(instance: Option<&str>, json: bool) -> Result<(), Reported> {
         }
         println!("{id:width$}  {:vwidth$}  {}", m.version, flags.join(", "));
     }
+    Ok(())
+}
+
+/// `conflicts`: game data Ids two or more enabled mods touch (M14).
+pub fn conflicts(instance: Option<&str>, json: bool) -> Result<(), Reported> {
+    let (name, clashes) = ksamods_ops::conflicts::find(instance).map_err(ops_failed)?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&clashes).expect("serializes")
+        );
+        return Ok(());
+    }
+    if clashes.is_empty() {
+        println!("{}", t!("conflicts.none", name = name));
+        return Ok(());
+    }
+    println!(
+        "{}",
+        t!("conflicts.found", count = clashes.len(), name = name)
+    );
+    for c in &clashes {
+        println!("{} {}", c.kind, c.id);
+        for (i, m) in c.mods.iter().enumerate() {
+            let what = if m.patch {
+                t!("conflicts.patches")
+            } else {
+                t!("conflicts.defines")
+            };
+            let wins = if i + 1 == c.mods.len() {
+                format!("  {}", t!("conflicts.wins"))
+            } else {
+                String::new()
+            };
+            println!("  {}. {} {what}{wins}", i + 1, m.id);
+        }
+    }
+    println!("{}", t!("conflicts.order_note"));
     Ok(())
 }

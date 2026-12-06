@@ -408,6 +408,63 @@ pub fn delete_preset(tasks: &Entity<Tasks>, name: String, cx: &mut App) {
     });
 }
 
+pub fn save_profile(tasks: &Entity<Tasks>, instance: String, name: String, cx: &mut App) {
+    let title = t!("tasks.save_profile", name = name).to_string();
+    tasks.update(cx, |tasks, cx| {
+        tasks.run(
+            title,
+            String::new(),
+            true,
+            move |_| {
+                let instance =
+                    ksamods_ops::profiles::save(Some(&instance), &name, true).map_err(err)?;
+                Ok(t!("profile.saved", name = name, instance = instance).to_string())
+            },
+            cx,
+        )
+    });
+}
+
+pub fn apply_profile(tasks: &Entity<Tasks>, instance: String, name: String, cx: &mut App) {
+    let title = t!("tasks.apply_profile", name = name, instance = instance).to_string();
+    tasks.update(cx, |tasks, cx| {
+        tasks.run(
+            title,
+            String::new(),
+            true,
+            move |_| {
+                let (instance, count) =
+                    ksamods_ops::profiles::apply(Some(&instance), &name).map_err(err)?;
+                let line = t!(
+                    "profile.applied",
+                    name = name,
+                    instance = instance,
+                    count = count
+                );
+                Ok(line.to_string())
+            },
+            cx,
+        )
+    });
+}
+
+pub fn delete_profile(tasks: &Entity<Tasks>, instance: String, name: String, cx: &mut App) {
+    let title = t!("tasks.delete_profile", name = name).to_string();
+    tasks.update(cx, |tasks, cx| {
+        tasks.run(
+            title,
+            String::new(),
+            true,
+            move |_| {
+                let instance =
+                    ksamods_ops::profiles::delete(Some(&instance), &name).map_err(err)?;
+                Ok(t!("profile.deleted", name = name, instance = instance).to_string())
+            },
+            cx,
+        )
+    });
+}
+
 pub fn duplicate(tasks: &Entity<Tasks>, instance: String, cx: &mut App) {
     let title = t!("tasks.duplicate", name = instance).to_string();
     tasks.update(cx, |tasks, cx| {

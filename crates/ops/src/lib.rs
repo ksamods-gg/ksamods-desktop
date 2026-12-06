@@ -5,6 +5,7 @@
 
 pub mod adopt;
 pub mod app_update;
+pub mod conflicts;
 pub mod env;
 pub mod instances;
 pub mod launch;
@@ -12,6 +13,7 @@ pub mod mods;
 pub mod packs;
 pub mod presets;
 pub mod preview;
+pub mod profiles;
 pub mod screenshots;
 pub mod share;
 pub mod shared;

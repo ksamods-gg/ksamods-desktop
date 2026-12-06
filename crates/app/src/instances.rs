@@ -190,6 +190,8 @@ pub struct Instances {
     /// Pictures of the selected instance's vehicles, by name, as they're
     /// drawn; the task drawing the rest.
     thumbnails: HashMap<String, PathBuf>,
+    /// Game data two or more of the selected instance's mods touch (M14).
+    conflicts: Option<(String, Vec<ksamods_ops::conflicts::Clash>)>,
     thumbnailing: Option<Task<()>>,
     rename: Entity<InputState>,
     /// What the rename dialog renames, and why its name isn't accepted.
@@ -200,6 +202,8 @@ pub struct Instances {
     /// The game settings presets (M10), and the name for a new one.
     presets: Vec<String>,
     preset_name: Entity<InputState>,
+    /// The name for a new mod profile (M15).
+    profile_name: Entity<InputState>,
     filter: Entity<InputState>,
     new_name: Entity<InputState>,
     args: Entity<InputState>,
@@ -227,6 +231,7 @@ impl Instances {
         let args = input("instances.args_placeholder", window, cx);
         let rename = cx.new(|cx| InputState::new(window, cx));
         let preset_name = input("instances.preset_placeholder", window, cx);
+        let profile_name = input("instances.profile_placeholder", window, cx);
         let subscriptions = vec![
             // Anything a task changed may show here.
             cx.subscribe(&tasks, |this, _, _: &Finished, cx| this.reload(cx)),
@@ -285,6 +290,7 @@ impl Instances {
             backups: None,
             user_data: None,
             thumbnails: HashMap::new(),
+            conflicts: None,
             thumbnailing: None,
             rename,
             renaming: None,
@@ -292,6 +298,7 @@ impl Instances {
             screenshots: None,
             presets: Vec::new(),
             preset_name,
+            profile_name,
             filter,
             new_name,
             args,
@@ -352,6 +359,8 @@ impl Instances {
                         this.args_for = None;
                         this.listed = Some(listed);
                         this.error = None;
+                        // Mods may have changed: look again.
+                        this.load_conflicts(cx);
                     }
                     Err(e) => {
                         tracing::error!(error = %e, "couldn't list instances");
@@ -555,6 +564,28 @@ impl Instances {
                         this.backups = Some((instance, Vec::new()));
                     }
                 }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn load_conflicts(&mut self, cx: &mut Context<Self>) {
+        let Some(instance) = self.selected.clone() else {
+            return;
+        };
+        let task = cx.background_spawn({
+            let instance = instance.clone();
+            async move { ksamods_ops::conflicts::find(Some(&instance)) }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                let clashes = result.map(|(_, c)| c).unwrap_or_else(|error| {
+                    tracing::warn!(%error, "couldn't look for mod conflicts");
+                    Vec::new()
+                });
+                this.conflicts = Some((instance, clashes));
                 cx.notify();
             });
         })
@@ -891,6 +922,7 @@ impl Instances {
         self.backups = None;
         self.args_for = None;
         self.load_backups(cx);
+        self.load_conflicts(cx);
         if self.tab == Tab_::Log {
             self.load_logs(cx);
         }
@@ -955,6 +987,37 @@ impl Instances {
                 })
         });
         self.preset_name.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+            input.focus(window, cx);
+        });
+    }
+
+    /// Asks for a name, then saves which mods are on as a profile; one of
+    /// that name is replaced, as the dialog says.
+    fn ask_save_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(instance) = self.selected.clone() else {
+            return;
+        };
+        let input = self.profile_name.clone();
+        let tasks = self.tasks.clone();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (input2, tasks, instance) = (input.clone(), tasks.clone(), instance.clone());
+            alert
+                .title(t!("instances.profile_save_title", name = instance).to_string())
+                .description(t!("instances.profile_save_hint").to_string())
+                .child(Input::new(&input))
+                .confirm()
+                .ok_text(t!("instances.preset_save_ok").to_string())
+                .on_ok(move |_, _, cx| {
+                    let name = input2.read(cx).value().trim().to_string();
+                    if name.is_empty() {
+                        return false;
+                    }
+                    actions::save_profile(&tasks, instance.clone(), name, cx);
+                    true
+                })
+        });
+        self.profile_name.update(cx, |input, cx| {
             input.set_value("", window, cx);
             input.focus(window, cx);
         });
@@ -2036,6 +2099,128 @@ impl Instances {
         }
         if !rest.is_empty() || inst.file.loader.is_some() {
             page = page.child(table);
+        }
+        if !inst.file.mods.is_empty() {
+            let profiles: Vec<String> = inst.file.profiles.keys().cloned().collect();
+            let menu = |id: &'static str, label: String, apply: bool| {
+                let (tasks, instance, profiles) =
+                    (self.tasks.clone(), inst.name.clone(), profiles.clone());
+                Button::new(id)
+                    .outline()
+                    .label(label)
+                    .dropdown_caret(true)
+                    .disabled(profiles.is_empty() || (apply && changing))
+                    .dropdown_menu(move |menu, _, _| {
+                        profiles.iter().fold(menu, |menu, name| {
+                            let (tasks, instance, name) =
+                                (tasks.clone(), instance.clone(), name.clone());
+                            menu.item(PopupMenuItem::new(name.clone()).on_click(move |_, _, cx| {
+                                if apply {
+                                    actions::apply_profile(
+                                        &tasks,
+                                        instance.clone(),
+                                        name.clone(),
+                                        cx,
+                                    )
+                                } else {
+                                    actions::delete_profile(
+                                        &tasks,
+                                        instance.clone(),
+                                        name.clone(),
+                                        cx,
+                                    )
+                                }
+                            }))
+                        })
+                    })
+            };
+            let controls = h_flex()
+                .gap_2()
+                .child(menu(
+                    "apply-profile",
+                    t!("instances.preset_apply").to_string(),
+                    true,
+                ))
+                .child(
+                    Button::new("save-profile")
+                        .label(t!("instances.preset_save").to_string())
+                        .outline()
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.ask_save_profile(window, cx)),
+                        ),
+                )
+                .child(menu(
+                    "delete-profile",
+                    t!("instances.preset_delete").to_string(),
+                    false,
+                ));
+            page = page.child(card(cx).child(card_row(
+                t!("instances.profiles").to_string(),
+                Some(t!("instances.profiles_hint").to_string().into()),
+                controls,
+                true,
+                cx,
+            )));
+        }
+        if let Some((_, clashes)) = self
+            .conflicts
+            .as_ref()
+            .filter(|(i, c)| *i == inst.name && !c.is_empty())
+        {
+            let rows = clashes.iter().map(|c| {
+                let mods = c
+                    .mods
+                    .iter()
+                    .map(|m| {
+                        if m.patch {
+                            t!("instances.conflict_patch", id = m.id).to_string()
+                        } else {
+                            m.id.clone()
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" → ");
+                let winner = c.mods.last().map_or(String::new(), |m| m.id.clone());
+                v_flex()
+                    .px_4()
+                    .py_2()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .child(div().text_sm().child(format!("{} {}", c.kind, c.id)))
+                    .child(div().text_xs().text_color(theme.muted_foreground).child(
+                        t!("instances.conflict_mods", mods = mods, winner = winner).to_string(),
+                    ))
+            });
+            page = page.child(
+                card(cx)
+                    .child(
+                        v_flex()
+                            .px_4()
+                            .py_3()
+                            .gap_1()
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .child(
+                                        Icon::new(IconName::TriangleAlert)
+                                            .text_color(theme.warning),
+                                    )
+                                    .child(
+                                        div().font_weight(FontWeight::SEMIBOLD).child(
+                                            t!("instances.conflicts_title", count = clashes.len())
+                                                .to_string(),
+                                        ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(theme.muted_foreground)
+                                    .child(t!("instances.conflicts_hint").to_string()),
+                            ),
+                    )
+                    .children(rows),
+            );
         }
 
         page.child(

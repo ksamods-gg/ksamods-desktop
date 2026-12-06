@@ -1,6 +1,7 @@
 //! The game install: find it, check it, read its build; start it through a
 //! loader for an instance and read what the session logged.
 
+pub mod conflicts;
 mod detect;
 pub mod loader;
 pub mod logs;

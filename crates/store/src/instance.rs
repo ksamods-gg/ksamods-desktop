@@ -45,6 +45,9 @@ pub struct InstanceFile {
     /// updated or removed by ksamods on its own: the player changes them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shared: Vec<SharedEntry>,
+    /// Named sets of mods switched on or off (M15): mod id -> enabled.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub profiles: BTreeMap<String, BTreeMap<String, bool>>,
 }
 
 /// One vehicle or save installed from a listing (RFC 0085 install step 6).
@@ -120,6 +123,7 @@ impl InstanceFile {
             mods: BTreeMap::new(),
             pack: None,
             shared: Vec::new(),
+            profiles: BTreeMap::new(),
         }
     }
 
