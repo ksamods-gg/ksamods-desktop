@@ -67,6 +67,13 @@ ksamods share login                   # sign in to ksamods.gg, to share
 
 `ksamods --help` lists every command, and `ksamods <command> --help` explains one.
 
+## Translations
+
+All text is in [`locales/en.yml`](locales/en.yml). To add a language, copy it to
+`locales/<code>.yml` (for example `de.yml`), translate the values and keep the keys and the
+`%{...}` placeholders as they are, and set `language.name` to the language's own name. Anything
+left out shows in English. Pick it in Settings, or with `ksamods settings set language <code>`.
+
 ## Privacy
 
 Crash reports and anonymous usage stats are both off unless you turn them on, during setup or in

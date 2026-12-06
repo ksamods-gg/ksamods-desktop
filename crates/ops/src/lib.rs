@@ -141,6 +141,29 @@ pub enum Event {
     },
 }
 
+/// The languages this build has text for (`locales/<code>.yml`), English
+/// first (M12).
+pub fn languages() -> Vec<String> {
+    let mut all: Vec<String> = rust_i18n::available_locales!()
+        .into_iter()
+        .map(|l| l.to_string())
+        .collect();
+    all.sort_by_key(|l| (l != "en", l.clone()));
+    all
+}
+
+/// Switches every crate's text to the settings' language, English when it
+/// is unset or this build lacks it. Missing keys fall back to English.
+pub fn use_language(settings: &ksamods_store::settings::Settings) {
+    let wanted = settings.language.as_deref().unwrap_or("en");
+    let code = if languages().iter().any(|l| l == wanted) {
+        wanted
+    } else {
+        "en"
+    };
+    rust_i18n::set_locale(code);
+}
+
 /// A size for people: "41.8 MB", "12 KB".
 pub fn size_text(bytes: u64) -> String {
     match bytes {

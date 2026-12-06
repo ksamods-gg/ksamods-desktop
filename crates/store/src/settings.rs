@@ -39,6 +39,9 @@ pub struct Settings {
     /// [`crate::backup::MAX_DAYS`]. The newest backup always stays.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backups_days: Option<u32>,
+    /// A locale code from `locales/`, such as `de`; unset means English (M12).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
 }
 
 impl Settings {

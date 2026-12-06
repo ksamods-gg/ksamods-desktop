@@ -545,6 +545,7 @@ fn main() {
                 ..TitleBar::window_options()
             };
             cx.set_global(prefs::load());
+            ksamods_ops::use_language(prefs::get(cx));
             cx.set_global(self_update::Updates::default());
             telemetry::app_started(cx);
             cx.background_spawn(async {

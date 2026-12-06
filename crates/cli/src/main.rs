@@ -235,6 +235,8 @@ enum SetKey {
     Channel { channel: String },
     #[command(about = t!("cli.set_backups_days").to_string())]
     BackupsDays { days: String },
+    #[command(about = t!("cli.set_language").to_string())]
+    Language { code: String },
 }
 
 #[derive(Clone, clap::ValueEnum)]
@@ -243,6 +245,7 @@ enum UnsetKey {
     Library,
     Channel,
     BackupsDays,
+    Language,
 }
 
 #[derive(Subcommand)]
@@ -438,6 +441,10 @@ enum InstanceAction {
 pub struct Reported;
 
 fn main() -> ExitCode {
+    // Before parsing: the help text is translated too.
+    if let Ok((settings, _)) = ksamods_ops::env::load_settings() {
+        ksamods_ops::use_language(&settings);
+    }
     let cli = Cli::parse();
     init_logging();
 
@@ -465,12 +472,16 @@ fn main() -> ExitCode {
                     SetKey::BackupsDays { days } => {
                         game_cmds::settings_set(game_cmds::Key::BackupsDays, &days)
                     }
+                    SetKey::Language { code } => {
+                        game_cmds::settings_set(game_cmds::Key::Language, &code)
+                    }
                 },
                 SettingsAction::Unset { key } => game_cmds::settings_unset(match key {
                     UnsetKey::Game => game_cmds::Key::Game,
                     UnsetKey::Library => game_cmds::Key::Library,
                     UnsetKey::Channel => game_cmds::Key::Channel,
                     UnsetKey::BackupsDays => game_cmds::Key::BackupsDays,
+                    UnsetKey::Language => game_cmds::Key::Language,
                 }),
             }
         }

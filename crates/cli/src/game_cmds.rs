@@ -93,6 +93,12 @@ pub enum Key {
     Library,
     Channel,
     BackupsDays,
+    Language,
+}
+
+/// A language's own name, from its locale file (`language.name`).
+pub fn language_name(code: &str) -> String {
+    format!("{} ({code})", t!("language.name", locale = code))
 }
 
 pub fn settings_show(json: bool) -> Result<(), Reported> {
@@ -120,6 +126,10 @@ pub fn settings_show(json: bool) -> Result<(), Reported> {
         settings.active_instance.as_deref().unwrap_or(&unset)
     );
     println!("  channel   {}", settings.channel);
+    println!(
+        "  language  {}",
+        language_name(settings.language.as_deref().unwrap_or("en"))
+    );
     println!(
         "  backups   {}",
         match settings.backups_days() {
@@ -169,6 +179,22 @@ pub fn settings_set(key: Key, value: &str) -> Result<(), Reported> {
             println!("{}", t!("settings.backups_days_set", count = days));
             settings.backups_days = Some(days);
         }
+        Key::Language => {
+            let all = ksamods_ops::languages();
+            let Some(code) = all.iter().find(|l| l.eq_ignore_ascii_case(value)) else {
+                return Err(fail(t!(
+                    "settings.bad_language",
+                    value = value,
+                    all = all.join(", ")
+                )));
+            };
+            settings.language = Some(code.clone());
+            ksamods_ops::use_language(&settings);
+            println!(
+                "{}",
+                t!("settings.language_set", language = language_name(code))
+            );
+        }
     }
     setup::save_settings(&settings, &path)
 }
@@ -183,6 +209,7 @@ pub fn settings_unset(key: Key) -> Result<(), Reported> {
         }
         Key::Channel => settings.channel = Channel::default(),
         Key::BackupsDays => settings.backups_days = None,
+        Key::Language => settings.language = None,
     }
     setup::save_settings(&settings, &path)?;
     println!("{}", t!("settings.unset_done"));

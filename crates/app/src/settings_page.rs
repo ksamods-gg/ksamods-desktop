@@ -35,6 +35,11 @@ fn change(window: &mut Window, cx: &mut App, edit: impl FnOnce(&mut Settings)) {
     }
 }
 
+/// A language's own name and code, such as "English (en)".
+fn language_name(code: &str) -> String {
+    format!("{} ({code})", t!("language.name", locale = code))
+}
+
 fn channel_label(c: Channel) -> String {
     match c {
         Channel::Stable => t!("prefs.channel_stable"),
@@ -275,6 +280,30 @@ impl Render for SettingsPage {
             });
 
         // Appearance: a segmented switch.
+        // Text drawn from now on is in the new language; a few labels made
+        // at start (the window title) follow after a restart.
+        let language = settings.language.clone().unwrap_or_else(|| "en".into());
+        let language_menu = Button::new("language")
+            .outline()
+            .label(language_name(&language))
+            .dropdown_caret(true)
+            .dropdown_menu(move |menu, _, _| {
+                ksamods_ops::languages()
+                    .into_iter()
+                    .fold(menu, |menu, code| {
+                        let checked = code == language;
+                        menu.item(
+                            PopupMenuItem::new(language_name(&code))
+                                .checked(checked)
+                                .on_click(move |_, window, cx| {
+                                    let code = (code != "en").then(|| code.clone());
+                                    change(window, cx, |s| s.language = code);
+                                    ksamods_ops::use_language(prefs::get(cx));
+                                    window.refresh();
+                                }),
+                        )
+                    })
+            });
         let theme_switch = h_flex()
             .p_0p5()
             .gap_0p5()
@@ -383,6 +412,13 @@ impl Render for SettingsPage {
                         None,
                         theme_switch,
                         true,
+                        cx,
+                    ))
+                    .child(card_row(
+                        t!("prefs.language").to_string(),
+                        Some(t!("prefs.language_hint").to_string().into()),
+                        language_menu,
+                        false,
                         cx,
                     ))
                     .into_any_element(),
