@@ -3192,32 +3192,6 @@ fn ago_text(at: u64) -> String {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{Level, parse_line};
-
-    #[test]
-    fn reads_game_and_loader_lines() {
-        use Level::*;
-        assert_eq!(
-            parse_line("21:24:15  WARN settings file not found"),
-            (Some("21:24:15"), Some(Warn), "settings file not found")
-        );
-        assert_eq!(
-            parse_line("16:51:25.129 ERROR could not patch"),
-            (Some("16:51:25"), Some(Error), "could not patch")
-        );
-        assert_eq!(
-            parse_line("StarMap info: 'Loaded mod: X'"),
-            (None, Some(Info), "StarMap info: 'Loaded mod: X'")
-        );
-        assert_eq!(parse_line("StarMap error: boom").1, Some(Error));
-        assert_eq!(parse_line("   at System.Foo()").1, None);
-        assert_eq!(parse_line("2026-12-04 16:51:22 began").1, Some(Plain));
-        assert_eq!(parse_line(""), (None, Some(Plain), ""));
-    }
-}
-
 /// One line on what a save holds: `In-game 1d 02:03:04 · Gemini7, Rocket
 /// in low orbit of Earth · Kittens out: 3`.
 fn save_summary(d: &ksamods_ops::ksamods_game::save::Details) -> String {
@@ -3263,4 +3237,30 @@ fn save_summary(d: &ksamods_ops::ksamods_game::save::Details) -> String {
         parts.push(t!("instances.save_kittens", count = kittens).to_string());
     }
     parts.join(" · ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Level, parse_line};
+
+    #[test]
+    fn reads_game_and_loader_lines() {
+        use Level::*;
+        assert_eq!(
+            parse_line("21:24:15  WARN settings file not found"),
+            (Some("21:24:15"), Some(Warn), "settings file not found")
+        );
+        assert_eq!(
+            parse_line("16:51:25.129 ERROR could not patch"),
+            (Some("16:51:25"), Some(Error), "could not patch")
+        );
+        assert_eq!(
+            parse_line("StarMap info: 'Loaded mod: X'"),
+            (None, Some(Info), "StarMap info: 'Loaded mod: X'")
+        );
+        assert_eq!(parse_line("StarMap error: boom").1, Some(Error));
+        assert_eq!(parse_line("   at System.Foo()").1, None);
+        assert_eq!(parse_line("2026-12-04 16:51:22 began").1, Some(Plain));
+        assert_eq!(parse_line(""), (None, Some(Plain), ""));
+    }
 }
