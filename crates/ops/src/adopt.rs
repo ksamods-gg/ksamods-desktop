@@ -30,15 +30,29 @@ pub enum Outcome {
 /// The instance's mod folders that hold a `mod.toml` and aren't in
 /// `instance.toml`, by name.
 pub fn unmanaged(instance: &Instance) -> Vec<String> {
-    let mods = instance.dir.join("mods");
-    let mut found: Vec<String> = fs::read_dir(&mods)
+    mod_folders(&instance.dir.join("mods"))
+        .into_iter()
+        .filter(|n| !instance.file.mods.keys().any(|k| names::same(k, n)))
+        .collect()
+}
+
+/// The mod folders in the game's own profile, which an import would bring
+/// along; read only.
+pub fn in_profile() -> Vec<String> {
+    ksamods_game::shared_profile_dir()
+        .map(|p| mod_folders(&p.join("mods")))
+        .unwrap_or_default()
+}
+
+/// The folders in `mods` that hold a `mod.toml`, by name.
+fn mod_folders(mods: &Path) -> Vec<String> {
+    let mut found: Vec<String> = fs::read_dir(mods)
         .into_iter()
         .flatten()
         .flatten()
         .filter(|e| e.path().join("mod.toml").is_file())
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .filter(|n| !n.starts_with('.'))
-        .filter(|n| !instance.file.mods.keys().any(|k| names::same(k, n)))
         .collect();
     found.sort_by_key(|n| n.to_lowercase());
     found

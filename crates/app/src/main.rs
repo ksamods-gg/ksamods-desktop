@@ -91,7 +91,7 @@ impl Shell {
         let settings_page = cx.new(|cx| settings_page::SettingsPage::new(tasks.clone(), cx));
         let prefs = cx.global::<prefs::Prefs>();
         let first_run = (!prefs.settings.setup_done && prefs.broken.is_none())
-            .then(|| cx.new(|cx| first_run::FirstRun::new(window, cx)));
+            .then(|| cx.new(|cx| first_run::FirstRun::new(tasks.clone(), window, cx)));
         let mut subscriptions = vec![
             // Nothing fails silently: every failure is a toast, and so is
             // every success worth announcing.
@@ -137,13 +137,21 @@ impl Shell {
             }),
         ];
         if let Some(first_run) = &first_run {
-            subscriptions.push(cx.subscribe(first_run, |this, _, _: &first_run::Done, cx| {
-                this.first_run = None;
-                // The library may have moved.
-                this.instances.update(cx, |i, cx| i.reload(cx));
-                this.discover.update(cx, |d, cx| d.reload(cx));
-                cx.notify();
-            }));
+            subscriptions.push(
+                cx.subscribe(first_run, |this, _, done: &first_run::Done, cx| {
+                    this.first_run = None;
+                    // The library may have moved.
+                    this.instances.update(cx, |i, cx| i.reload(cx));
+                    this.discover.update(cx, |d, cx| {
+                        d.reload(cx);
+                        if done.packs {
+                            d.show_packs(cx);
+                        }
+                    });
+                    this.page = Page::Discover;
+                    cx.notify();
+                }),
+            );
         }
         Self {
             logs_dir,

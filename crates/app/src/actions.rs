@@ -506,32 +506,69 @@ pub fn adopt(tasks: &Entity<Tasks>, instance: String, cx: &mut App) {
     let title = t!("tasks.adopt", name = instance).to_string();
     let key = mods_key(&instance);
     tasks.update(cx, |tasks, cx| {
+        tasks.run(title, key, true, move |say| adopt_in(&instance, say), cx)
+    });
+}
+
+fn adopt_in(instance: &str, say: Say) -> Result<String, String> {
+    let on = events(say);
+    let mut target = mods::target(Some(instance), true, &on).map_err(err)?;
+    let index = index(&on)?;
+    let outcomes = adopt::adopt(&mut target, &index, &on).map_err(err)?;
+    let mut adopted = 0;
+    for (id, outcome) in outcomes {
+        let line = match outcome {
+            Outcome::Adopted { version } => {
+                adopted += 1;
+                t!("adopt.adopted", id = id, version = version)
+            }
+            Outcome::NotListed => t!("adopt.not_listed", id = id),
+            Outcome::NoMatch => t!("adopt.no_match", id = id, tried = adopt::TRIED),
+        };
+        say(line.to_string(), false);
+    }
+    Ok(t!("adopt.done", count = adopted).to_string())
+}
+
+/// The first run's "copy them into a new instance": the game's profile as
+/// instance `name`, made active, its mods adopted where the index has them.
+pub fn bring_in(tasks: &Entity<Tasks>, name: String, cx: &mut App) {
+    let title = t!("tasks.import_profile").to_string();
+    tasks.update(cx, |tasks, cx| {
         tasks.run(
             title,
-            key,
+            mods_key(&name),
             true,
             move |say| {
-                let on = events(say);
-                let mut target = mods::target(Some(&instance), true, &on).map_err(err)?;
-                let index = index(&on)?;
-                let outcomes = adopt::adopt(&mut target, &index, &on).map_err(err)?;
-                let mut adopted = 0;
-                for (id, outcome) in outcomes {
-                    let line = match outcome {
-                        Outcome::Adopted { version } => {
-                            adopted += 1;
-                            t!("adopt.adopted", id = id, version = version)
-                        }
-                        Outcome::NotListed => t!("adopt.not_listed", id = id),
-                        Outcome::NoMatch => t!("adopt.no_match", id = id, tried = adopt::TRIED),
-                    };
-                    say(line.to_string(), false);
-                }
-                Ok(t!("adopt.done", count = adopted).to_string())
+                let (instance, _) = instances::import_profile(&name).map_err(err)?;
+                instances::activate(&instance.name).map_err(err)?;
+                adopt_in(&instance.name, say)
             },
             cx,
         )
     });
+}
+
+/// The game's profile mods, each with its index listing's newest version
+/// when it has one. Loads the index, so off the main thread.
+pub fn profile_mods() -> Vec<(String, Option<String>)> {
+    let index = index(&|_| {}).ok();
+    adopt::in_profile()
+        .into_iter()
+        .map(|id| {
+            let newest = index
+                .as_ref()
+                .and_then(|i| i.listing(&id))
+                .and_then(|l| {
+                    l.releases
+                        .iter()
+                        .filter(|r| !r.yanked)
+                        .max_by_key(|r| r.semver())
+                })
+                .map(|r| r.version.clone());
+            (id, newest)
+        })
+        .collect()
 }
 
 /// The instance's backups, newest first.

@@ -625,6 +625,8 @@ pub struct Discover {
     images: Entity<Images>,
     tasks: Entity<Tasks>,
     view: View,
+    /// Packs whose cards show each mod's pinned version.
+    open_packs: BTreeSet<String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -690,6 +692,7 @@ impl Discover {
             status: Status::Loading,
             page: None,
             view: View::Mods,
+            open_packs: BTreeSet::new(),
             images,
             tasks,
             _subscriptions: subscriptions,
@@ -760,6 +763,13 @@ impl Discover {
             page.tab = PageTab::Changelog;
         }
         true
+    }
+
+    /// Shows the Packs tab.
+    pub fn show_packs(&mut self, cx: &mut Context<Self>) {
+        self.page = None;
+        self.view = View::Packs;
+        cx.notify();
     }
 
     fn open(&mut self, pos: usize, cx: &mut Context<Self>) {
@@ -1158,19 +1168,78 @@ impl Discover {
                 )
                 .into_any_element();
         }
+        let header = div()
+            .text_color(theme.muted_foreground)
+            .child(t!("discover.packs_intro").to_string());
         let cards = packs.into_iter().enumerate().map(|(i, (pack, v))| {
             let a = &v.authored;
             let newer = resolve::newer_members(&data.index, v);
-            let members = a
+            let open = self.open_packs.contains(&pack.id);
+            let size: u64 = a
                 .mods
                 .iter()
-                .map(|m| {
-                    data.index
-                        .listing(&m.id)
-                        .map_or(m.id.clone(), |l| l.name().to_string())
+                .filter_map(|m| {
+                    let l = data.index.listing(&m.id)?;
+                    l.releases.iter().find(|r| r.version == m.version)
                 })
-                .collect::<Vec<_>>()
-                .join(", ");
+                .map(|r| r.download.size)
+                .sum();
+            let chips = a.mods.iter().enumerate().map(|(j, m)| {
+                let name = data
+                    .index
+                    .listing(&m.id)
+                    .map_or(m.id.clone(), |l| l.name().to_string());
+                let older = resolve::has_newer(&data.index, &m.id, &m.version);
+                let id = m.id.clone();
+                h_flex()
+                    .id(("pack-mod", i * 1000 + j))
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(theme.border)
+                    .text_sm()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.secondary))
+                    .child(name)
+                    .when(open, |c| {
+                        c.child(
+                            div()
+                                .text_color(theme.muted_foreground)
+                                .child(m.version.clone()),
+                        )
+                    })
+                    .when(older, |c| {
+                        c.child(div().size(px(8.)).rounded_full().bg(theme.warning))
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.show(&id, false, cx);
+                        cx.notify();
+                    }))
+            });
+            let view_mods = {
+                let id = pack.id.clone();
+                cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| {
+                    if !this.open_packs.remove(&id) {
+                        this.open_packs.insert(id.clone());
+                    }
+                    cx.notify();
+                })
+            };
+            let warning = (newer > 0).then(|| {
+                let text = if newer == a.mods.len() {
+                    t!("discover.pack_older_all", count = newer)
+                } else {
+                    t!("discover.pack_older", count = newer, total = a.mods.len())
+                };
+                h_flex()
+                    .gap_2()
+                    .text_sm()
+                    .text_color(theme.warning)
+                    .child(Icon::new(IconName::TriangleAlert).small())
+                    .child(text.to_string())
+            });
             let make = {
                 let (id, version, name) = (pack.id.clone(), a.version.clone(), a.name.clone());
                 let tasks = self.tasks.clone();
@@ -1191,28 +1260,62 @@ impl Discover {
                     });
                 }
             };
+            let byline = format!(
+                "{} · {}{}",
+                t!("discover.by", authors = a.authors.join(", ")),
+                crate::ui::mod_count(a.mods.len()),
+                if size > 0 {
+                    format!(" · {}", size_text(size))
+                } else {
+                    String::new()
+                },
+            );
             v_flex()
-                .gap_2()
-                .p_4()
+                .gap_3()
+                .p_5()
                 .border_1()
                 .border_color(theme.border)
                 .rounded_lg()
                 .child(
                     h_flex()
                         .gap_2()
+                        .items_start()
                         .child(
-                            div()
-                                .text_lg()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(a.name.clone()),
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    h_flex()
+                                        .gap_2()
+                                        .items_baseline()
+                                        .child(
+                                            div()
+                                                .text_lg()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child(a.name.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .text_color(theme.muted_foreground)
+                                                .child(a.version.clone()),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(theme.muted_foreground)
+                                        .child(byline),
+                                ),
                         )
                         .child(
-                            div()
-                                .text_sm()
-                                .text_color(theme.muted_foreground)
-                                .child(a.version.clone()),
+                            Button::new(("view-mods", i))
+                                .label(t!("discover.pack_view").to_string())
+                                .outline()
+                                .small()
+                                .selected(open)
+                                .on_click(view_mods),
                         )
-                        .child(div().flex_1())
                         .child(
                             Button::new(("make-instance", i))
                                 .icon(IconName::Plus)
@@ -1222,31 +1325,15 @@ impl Discover {
                                 .on_click(make),
                         ),
                 )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(theme.muted_foreground)
-                        .child(t!("discover.by", authors = a.authors.join(", ")).to_string()),
-                )
                 .child(div().child(a.summary.clone()))
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(theme.muted_foreground)
-                        .child(t!("discover.pack_mods", list = members).to_string()),
-                )
-                .children((newer > 0).then(|| {
-                    h_flex().child(
-                        Tag::warning().small().child(
-                            t!("pack.newer", count = newer, total = a.mods.len()).to_string(),
-                        ),
-                    )
-                }))
+                .child(h_flex().gap_2().flex_wrap().children(chips))
+                .children(warning)
         });
         v_flex()
             .id("packs")
             .flex_1()
             .gap_3()
+            .child(header)
             .children(cards)
             .overflow_y_scrollbar()
             .into_any_element()

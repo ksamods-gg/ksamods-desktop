@@ -1085,23 +1085,25 @@ pub fn newer_members(index: &Index, pack: &PackVersion) -> usize {
     pack.authored
         .mods
         .iter()
-        .filter(|m| {
-            let Some(listing) = index.listing(&m.id) else {
-                return false;
-            };
-            let Some(pinned) = listing.releases.iter().find(|r| r.version == m.version) else {
-                return false;
-            };
-            let Some(v) = pinned.semver() else {
-                return false;
-            };
-            listing.releases.iter().any(|r| {
-                !r.yanked
-                    && r.release_status <= pinned.release_status
-                    && r.semver().is_some_and(|n| n > v)
-            })
-        })
+        .filter(|m| has_newer(index, &m.id, &m.version))
         .count()
+}
+
+/// Whether `id` has a release newer than `version` that is at least as
+/// stable, not yanked.
+pub fn has_newer(index: &Index, id: &str, version: &str) -> bool {
+    let Some(listing) = index.listing(id) else {
+        return false;
+    };
+    let Some(pinned) = listing.releases.iter().find(|r| r.version == version) else {
+        return false;
+    };
+    let Some(v) = pinned.semver() else {
+        return false;
+    };
+    listing.releases.iter().any(|r| {
+        !r.yanked && r.release_status <= pinned.release_status && r.semver().is_some_and(|n| n > v)
+    })
 }
 
 /// The required and recommended bounds the other chosen mods set on `id`.
