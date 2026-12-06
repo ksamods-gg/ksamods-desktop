@@ -1,6 +1,6 @@
 # ksamods-desktop
 
-A desktop mod manager for Kitten Space Agency (KSA).
+A desktop mod manager for [Kitten Space Agency](https://ahwoo.com/app/100000/kitten-space-agency) (KSA).
 It installs mods from the community content index into separate instances, keeps them up to date,
 and starts the game through the right mod loader. It's the desktop companion to
 [ksamods.gg](https://ksamods.gg).
